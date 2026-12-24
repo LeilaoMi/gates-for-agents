@@ -1,0 +1,9 @@
+{
+  "own_interface_domains": ["example-own.workers.dev"],
+  "private_repos": ["yourname/your-private-repo"],
+  "blackboard_repo": "yourname/your-blackboard",
+  "roster": {"core": 10, "blackboard": 7, "total": 17},
+  "memory_byte_cap": 12288,
+  "prod_snapshot_max_age_seconds": 3600,
+  "cron_lateness_threshold_minutes": 30
+}
