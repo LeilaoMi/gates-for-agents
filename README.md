@@ -1,5 +1,7 @@
 # gates-for-agents
 
+[![ci](https://github.com/LeilaoMi/gates-for-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/LeilaoMi/gates-for-agents/actions/workflows/ci.yml)
+
 文档管不住 agent 犯错，必须加门禁。写进文件的规矩不算数，能机械拦截、对账、到期询问的才算数。
 
 一套给 AI agent 用的通用门禁：每道门防一类真实犯过的错，fail-closed，绕过必须带理由记审计，逃逸可计数。参考实现 Python 标准库零依赖，个性化参数全部走配置，仓里不带任何个人值。
