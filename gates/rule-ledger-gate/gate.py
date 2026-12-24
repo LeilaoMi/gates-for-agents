@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """rule-ledger-gate: 规则加一删一 + 墓碑降级门。
 
-设计借鉴 25ch vm 板规则降级帖，未经上游实测，我们自己量：
-- 台账默认当前目录 rule-ledger.md（GATE_RULE_LEDGER 可改），基线 2026-12-24；
+- 台账默认当前目录 rule-ledger.md（GATE_RULE_LEDGER 可改）；基线日期读
+  config 可选键 rule_ledger_baseline（默认 2026-12-24，换成你的台账基线日），
   基线前日期的 [add] 不要求配对，基线当日及之后要求
 - 每条须配对的 [add] 须有「配对降级：<规则名>」且与某条 [demote]
   条目名全等（子串不算），配对一对一：一条 demote 最多配一条 add，
   复用违规；add 与配对同名自配违规。或有豁免字段：须含独立词 owner_word（config.json 配置，默认 owner；
-  ownernardo、不是owner 等子串不算，词形随配置）、合法且不在未来的日期（北京时间）、
+  与批准词粘连的子串不算独立词，词形随配置）、合法且不在未来的日期（配置时区）、
   引号原话且原话有可见内容；豁免字段（原话之外）含否定词
   （没有/不是/无/未/拒绝/否决/不批准/没批准/不予）违规，
   「没有<owner_word>批准」类否定语义不许冒充豁免
 - 规范条目格式：行首（可缩进）「- [add] YYYY-MM-DD …」或
   「- [demote] YYYY-MM-DD …」。凡行内出现 [add]/[demote] 标记而
   不合规范格式（* [add]、-\\t[add]、-  [add]、> - [add]、1. [add]、
-  全角－等）一律报格式违规，不静默跳过（N2）；标记只许出现在
+  全角－等）一律报格式违规，不静默跳过；标记只许出现在
   规范条目或闭合代码块示例里
 - 每条 [demote] 须含墓碑五字段：防什么 / 最后拦住 / 降到 /
   恢复信号 / 观察场面，五字段各自独立成段（| 分隔，一段串两字段违规）；
@@ -23,28 +23,32 @@
 - 缩进条目照常识别计数；闭合代码块内示例不计，未闭合代码块本身
   违规且其后条目按真实条目计数，不许借未闭合围栏隐形
 
+配置：owner_word 必填；timezone 可选（默认 Asia/Shanghai）、
+  rule_ledger_baseline 可选（默认 2026-12-24）。
 用法: rule-ledger-gate.py [ledger.md]   默认当前目录 rule-ledger.md
       rule-ledger-gate.py --self-test
 退出码: 0 全过 / 1 有违规 / 2 用法错误
 """
 import os
 import re
-import os
 import sys
-import os
 import tempfile
 from datetime import date, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT = os.environ.get("GATE_RULE_LEDGER", "rule-ledger.md")
-BASELINE = date(2026, 12, 24)
+DEFAULT_BASELINE = date(2026, 12, 24)
+DEFAULT_TIMEZONE = "Asia/Shanghai"
+# 兼容旧引用名；真实基线以 config 可选键为准，检查时现读。
+BASELINE = DEFAULT_BASELINE
 ENTRY = re.compile(r"^- \[(add|demote)\]\s+(\d{4}-\d{2}-\d{2})\s+(.+)$")
 ANY_ENTRY = re.compile(r"^- \[")
 TOMBSTONE = ("防什么", "最后拦住", "降到", "恢复信号", "观察场面")
-def owner_word():
-    """豁免魔法词从 config.json 的 owner_word 读，缺省 "owner"。
-    配置文件不存在时用缺省；配置文件存在但损坏则 fail-closed 报错。"""
+def _cfg():
+    """读 config.json（owner_word 必填，缺配置 fail-closed）；结果缓存。"""
+    if "cfg" in _CFG_CACHE:
+        return _CFG_CACHE["cfg"]
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))))
@@ -57,16 +61,32 @@ def owner_word():
         mod = importlib.util.module_from_spec(spec)
         sys.modules["config"] = mod
         spec.loader.exec_module(mod)
-    return str(mod.load(required=["owner_word"])["owner_word"])
+    cfg = mod.load(required=["owner_word"])
+    _CFG_CACHE["cfg"] = cfg
+    return cfg
 
 
-_OW_CACHE = {}
+_CFG_CACHE = {}
+
+
+def owner_word():
+    """豁免批准词从 config.json 的 owner_word 读（必填）。"""
+    return str(_cfg()["owner_word"])
 
 
 def _ow():
-    if "ow" not in _OW_CACHE:
-        _OW_CACHE["ow"] = owner_word()
-    return _OW_CACHE["ow"]
+    return owner_word()
+
+
+def baseline():
+    value = _cfg().get("rule_ledger_baseline",
+                       DEFAULT_BASELINE.isoformat())
+    parsed = valid_date(str(value))
+    if parsed is None:
+        raise SystemExit(
+            "rule-ledger-gate 拦截：rule_ledger_baseline 须为 "
+            f"YYYY-MM-DD，实得 {value!r}")
+    return parsed
 
 
 class _OwnerWord:
@@ -78,18 +98,19 @@ OW = _OwnerWord()
 OWNER_WORD = OW
 QUOTED = re.compile(r"「([^」]*)」|“([^”]*)”|\"([^\"]*)\"")
 DATE_IN_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
-# N1: 豁免字段否定语义。原话引号内不查（原话可含「未」等字），
+# 豁免字段否定语义。原话引号内不查（原话可含「未」等字），
 # 引号外出现任一否定词即违规，fail-closed，合法豁免改写措辞即可。
 NEGATION = re.compile(r"没有|不是|拒绝|否决|不批准|没批准|不予|无|未")
 ZERO_WIDTH = re.compile(r"[​‌‍﻿\s]")
 
 
-def beijing_today():
+def configured_today():
+    name = _cfg().get("timezone", DEFAULT_TIMEZONE)
     try:
-        return datetime.now(ZoneInfo("Asia/Shanghai")).date()
-    except Exception:
-        from datetime import timezone, timedelta
-        return datetime.now(timezone(timedelta(hours=8))).date()
+        return datetime.now(ZoneInfo(str(name))).date()
+    except (ZoneInfoNotFoundError, ValueError) as e:
+        raise SystemExit(
+            f"rule-ledger-gate 拦截：timezone 配置非法 {name!r}（{e}）")
 
 
 def valid_date(text):
@@ -125,7 +146,7 @@ def check_text(text, source):
         if lineno in exempt:
             continue
         stripped = line.strip()  # 缩进条目照常识别，不许隐形
-        # N2: 行内出现 [add]/[demote] 标记却不合规范格式 → 格式违规，
+        # 行内出现 [add]/[demote] 标记却不合规范格式 → 格式违规，
         # 不许换个列表写法（* / 1. / > / 全角－等）就隐形
         if "[add]" in line or "[demote]" in line:
             m = ENTRY.match(stripped)
@@ -173,7 +194,7 @@ def check_text(text, source):
 
     demote_pool = [entry_name(body) for _, _, body in demotes]
     for lineno, parsed, body in adds:
-        if parsed is not None and parsed < BASELINE:
+        if parsed is not None and parsed < baseline():
             continue  # 基线前 add 不要求配对
         exemption = field(body, "豁免")
         pairing = field(body, "配对降级")
@@ -182,7 +203,7 @@ def check_text(text, source):
             if not OWNER_WORD.search(exemption):
                 violations.append(
                     f"{source}:{lineno} 豁免字段须含独立词 {_ow()}，实得 {exemption!r}")
-            # N1: 否定语义不许冒充豁免（引号原话内不查）
+            # 否定语义不许冒充豁免（引号原话内不查）
             outside_quotes = QUOTED.sub("", exemption)
             neg = NEGATION.search(outside_quotes)
             if neg:
@@ -192,7 +213,7 @@ def check_text(text, source):
             if not dates or any(valid_date(d) is None for d in dates):
                 violations.append(
                     f"{source}:{lineno} 豁免字段须含合法日期，实得 {exemption!r}")
-            elif any(valid_date(d) > beijing_today() for d in dates):
+            elif any(valid_date(d) > configured_today() for d in dates):
                 violations.append(
                     f"{source}:{lineno} 豁免日期在未来，实得 {exemption!r}")
             quoted = [g for m in QUOTED.finditer(exemption)
@@ -260,7 +281,7 @@ BAD_CASES = [
      "- [demote] 2026-12-25 旧规则 | 防什么：x | 最后拦住：y | 降到：索引层"
      " | 恢复信号：z | 观察场面：一段时间\n"),
     ("未知条目类型", "- [delete] 2026-12-25 旧规则\n"),
-    # B7: 一对一 / 全等 / 自配
+    # 一对一 / 全等 / 自配
     ("一条 demote 配两条 add 复用",
      "- [demote] 2026-12-25 旧规则甲 | 防什么：x | 最后拦住：y | 降到：索引层"
      " | 恢复信号：z | 观察场面：10\n"
@@ -274,7 +295,7 @@ BAD_CASES = [
      "- [demote] 2026-12-25 新规则乙 | 防什么：x | 最后拦住：y | 降到：索引层"
      " | 恢复信号：z | 观察场面：10\n"
      "- [add] 2026-12-25 新规则乙 | 配对降级：新规则乙\n"),
-    # B8: 豁免独立词/合法日期/引号原话；墓碑分段；观察场面
+    # 豁免独立词/合法日期/引号原话；墓碑分段；观察场面
     ("豁免 __OWNER__nardo 不是独立词 __OWNER__",
      "- [add] 2026-12-25 新规则 | 豁免：__OWNER__nardo 2026-12-24「原话」\n"),
     ("豁免 不是__OWNER__ 不是独立词",
@@ -294,11 +315,11 @@ BAD_CASES = [
     ("观察场面带天",
      "- [demote] 2026-12-25 旧规则 | 防什么：x | 最后拦住：y | 降到：索引层"
      " | 恢复信号：z | 观察场面：10天\n"),
-    # B9: 缩进/未闭合围栏不得隐形
+    # 缩进/未闭合围栏不得隐形
     ("缩进 add 无配对照常计数", "  - [add] 2026-12-25 新规则\n"),
     ("未闭合代码块后 add 照常计数",
      "```text\n- [add] 2026-12-25 新规则\n"),
-    # N1: 豁免否定语义 / 未来日期 / 原话无可见内容
+    # 豁免否定语义 / 未来日期 / 原话无可见内容
     ("豁免 没有__OWNER__批准",
      "- [add] 2026-12-25 新规则 | 豁免：没有__OWNER__批准 2026-12-24「原话」\n"),
     ("豁免 不是由__OWNER__批准",
@@ -315,7 +336,7 @@ BAD_CASES = [
      "- [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2999-01-01「原话」\n"),
     ("豁免原话只有空格",
      "- [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2026-12-24「 」\n"),
-    # N2: 条目隐形变体一律格式违规
+    # 条目隐形变体一律格式违规
     ("星号列表 add 隐形", "* [add] 2026-12-25 新规则\n"),
     ("制表符 add 隐形", "-\t[add] 2026-12-25 新规则\n"),
     ("双空格 add 隐形", "-  [add] 2026-12-25 新规则\n"),
