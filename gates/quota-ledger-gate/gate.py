@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""额度账门（the owner 2026-12-24 定）：报额度必须对账本重算，分解对不上不许报。
+"""额度账门（owner 2026-12-24 定）：报额度必须对账本重算，分解对不上不许报。
 
 输入 JSON 文件：{"total": 100, "used_parts": {"a": 30, "b": 20},
 "claimed_remaining": 50, "claimed_percent_used": 50}
@@ -36,7 +36,18 @@ def check(d):
 
 
 def main():
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        with open(sys.argv[1], encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"quota-ledger-gate: 读不了账本 {sys.argv[1]}（{e}）", file=sys.stderr)
+        return 2
     problems = check(d)
     print(f"quota-ledger-gate: problems={len(problems)}")
     for p in problems:
