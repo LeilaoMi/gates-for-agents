@@ -8,6 +8,8 @@
    「<绝对路径>\\tsha256=<hex>」，且该 hex 与源（源已删时与备份文件）
    的 sha256 一致，备份文件非空。
 只有空文件、只有路径一行、哈希对不上，都不算证明。
+配置（可选键，缺配置文件用默认值，文件损坏 fail-closed）：
+  delete_backup_max_age_days（默认 30）：备份证明的最大年龄，超龄不算证明。
 用法：gate.py check <路径>   # 无证明退出 1
       gate.py backup <路径>  # 先备份到 delete-backups 并写 manifest 再放行
       gate.py --help
@@ -20,7 +22,35 @@ import time
 
 BACKUP_DIR = os.path.expanduser(
     os.environ.get("GATES_HOME", "~/.gates-for-agents") + "/delete-backups")
-MAX_AGE = 30 * 86400
+DEFAULT_MAX_AGE_DAYS = 30
+# 兼容旧引用名；真实阈值以 config 可选键为准，检查时现读。
+MAX_AGE = DEFAULT_MAX_AGE_DAYS * 86400
+
+
+def _optional_cfg():
+    """读仓库根 config.py 的 load_optional：缺文件 {}，坏文件 fail-closed。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    mod = sys.modules.get("config")
+    if mod is None or getattr(mod, "ROOT", None) != root:
+        spec = importlib.util.spec_from_file_location(
+            "config", os.path.join(root, "config.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["config"] = mod
+        spec.loader.exec_module(mod)
+    return mod.load_optional()
+
+
+def max_age_seconds(cfg=None):
+    cfg = _optional_cfg() if cfg is None else cfg
+    days = cfg.get("delete_backup_max_age_days", DEFAULT_MAX_AGE_DAYS)
+    if not isinstance(days, (int, float)) or isinstance(days, bool) \
+            or days <= 0:
+        raise SystemExit(
+            "delete-gate 拦截：delete_backup_max_age_days 须为正数，"
+            f"实得 {days!r}")
+    return days * 86400
 
 
 def _proof_name(path):
@@ -80,7 +110,7 @@ def has_proof(path):
     proof = os.path.join(BACKUP_DIR, _proof_name(path))
     if not os.path.exists(proof) or not _nonempty(proof):
         return False  # 备份不存在或内容为空，不算证明
-    if time.time() - os.path.getmtime(proof) >= MAX_AGE:
+    if time.time() - os.path.getmtime(proof) >= max_age_seconds():
         return False
     try:
         backup_hash = _sha256_of(proof)
