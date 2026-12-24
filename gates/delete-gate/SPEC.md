@@ -1,12 +1,30 @@
 # delete-gate
 
-删除门（the owner 2026-12-24 定）：删文件前必须有备份或回收站证明，无证明拦截。
+层级：通用核心。实现：`gates/delete-gate/gate.py`；对抗测试：`gates/delete-gate/test_gate.py`。状态目录统一 `~/.gates-for-agents`（可用 `GATES_HOME` 改）。
 
-证明二选一：① ~/workspace/gates/delete-backups/ 下有同名备份文件；
-② 备份清单 ~/workspace/gates/delete-backups/manifest.txt 含该路径一行。
-用法：delete-gate.py check <路径>   # 无证明退出 1
-      delete-gate.py backup <路径>  # 先备份到 delete-backups 再放行
+## 防什么
 
-## 配置
+删文件前没有备份，删错了找不回来。删除前必须有哈希绑定的备份证明二选一：备份目录下同名备份非空且 sha256 与源一致（目录比整树哈希），或备份清单 `manifest.txt` 有一行「绝对路径 + sha256」且哈希与源（源已删时与备份）一致、备份非空。只有空文件、只有路径一行、哈希对不上，都不算证明。
 
-个性化参数（自有域名、名册、仓名、阈值）见仓库根 `config.example.json`，复制为 `config.json` 后填自己的值；不要把个人值写回本仓。
+## 触发
+
+任何删除动作前先 `check`；无证明先 `backup` 再删。接入方式见 `adopt/` 各页的 hook 示例。
+
+## 输入示例
+
+```bash
+python3 gates/delete-gate/gate.py backup <路径>   # 先备份到 ~/.gates-for-agents/delete-backups/
+python3 gates/delete-gate/gate.py check <路径>    # 有证明放行
+```
+
+## 退出码
+
+0 放行（备份成功或有证明）；1 无证明拦截；2 用法错误。
+
+## 边界
+
+证明的是「备份内容与源哈希一致」，不证明备份介质长期可读；重要文件备份后应抽查可恢复。绕过本门直接 `rm` 的通道要靠 hook 或入口收敛堵住，本门本身只是判定器。
+
+## 配置键
+
+`GATES_HOME`（默认 `~/.gates-for-agents`），备份落在 `$GATES_HOME/delete-backups/`。
