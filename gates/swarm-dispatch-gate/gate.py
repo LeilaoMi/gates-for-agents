@@ -9,7 +9,7 @@ import json
 import sys
 
 spec = importlib.util.spec_from_file_location(
-    "sbc", "/home/hatch/workspace/bin/swarm-brief-check.py")
+    "sbc", os.environ.get("SWARM_BRIEF_CHECK","swarm-brief-check.py"))
 sbc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sbc)
 
@@ -21,7 +21,7 @@ def main():
     args = ap.parse_args()
     text = open(args.brief, encoding="utf-8").read()
     problems = sbc.check(text)
-    reg = json.load(open("/home/hatch/workspace/registry/registry.json", encoding="utf-8"))
+    reg = json.load(open(os.environ.get("GATES_REGISTRY","registry.json"), encoding="utf-8"))
     capability = {m["name"]: m["self_post"] for m in reg["members"]}
     capability.update({b["name"]: False for b in reg["backup_compute"]})
     route = sbc._field_value(text, "结论贴回路径") or ""
