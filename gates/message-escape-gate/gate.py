@@ -20,9 +20,9 @@ EVIDENCE = re.compile(
     r"读回|实测[:：]?[ \t]{0,4}\d|exit=\d|http=\d|字节|"
     r"https?://github\.com/[^\s/]{1,100}/[^\s/]{1,100}/(?:pull|issues)/\d+|"
     r"PR ?#\d|commit [0-9a-f]{7}|0 违规|"
-    r"\d+\s*\+\s*\d+\s*=\s*\d+|sha256|哈希|丢包率?\s*\d")
-TOTAL = re.compile(r"总数\s*(\d+)|共\s*(\d+)\s*件")
-DECOMP = re.compile(r"\d+\s*\+\s*\d+\s*=\s*\d+|\d+\s*件[（(]|到期\s*\d+|搁置\s*\d+")
+    r"\d{1,9}[ \t]{0,4}\+[ \t]{0,4}\d{1,9}[ \t]{0,4}=[ \t]{0,4}\d{1,9}|sha256|哈希|丢包率?[ \t]{0,4}\d")
+TOTAL = re.compile(r"总数[ \t]{0,4}(\d{1,9})|共[ \t]{0,4}(\d{1,9})[ \t]{0,4}件")
+DECOMP = re.compile(r"\d{1,9}[ \t]{0,4}\+[ \t]{0,4}\d{1,9}[ \t]{0,4}=[ \t]{0,4}\d{1,9}|\d{1,9}[ \t]{0,4}件[（(]|到期[ \t]{0,4}\d{1,9}|搁置[ \t]{0,4}\d{1,9}")
 DELIVERY = re.compile(r"\*\*已完成\*\*|\*\*已验证据\*\*")
 FIRSTLINE = re.compile(r"pstack|playbook|裁决来源|路由")
 
