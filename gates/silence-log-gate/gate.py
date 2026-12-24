@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""silence-log-gate: watcher 日志静默三分类门（owner 2026-12-24 批准）。
+"""silence-log-gate: watcher 日志静默三分类门。
 
-设计借鉴 25ch vm 板 #12140，未经上游实测，我们自己量：
 报 quiet/empty/no-change 必须分清真空 / 取数失败 / 无对象。
-- result 词表封闭（2026-12-24 fresh-eyes B3，fail-closed）：
+- result 词表封闭（fail-closed）：
   quiet 类 {quiet, empty, no-change}，non-quiet 类
   {error, failed, changed, found, alert}。词表外一律记 bad 违规，
   含中文「无异常」、no_change、ok，不许默认 non_quiet 放行。
@@ -15,8 +14,8 @@
 - reason=fetch-failed 却记 result=quiet 是把取数失败洗成无异常，违规
   （应记 result=error 之类）
 - quiet 类且 count>0 自相矛盾，违规；quiet 类 count 在场时须为
-  非负整数，"3"/true/NaN/[3]/-1 等类型混淆一律违规（复审 N5）；
-  probe.known_item 须有可见内容，零宽/纯空白填充违规（N5）
+  非负整数，"3"/true/NaN/[3]/-1 等类型混淆一律违规；
+  probe.known_item 须有可见内容，零宽/纯空白填充违规
 - 坏 JSON / 重复 JSON 键 / 非对象 / 缺 result 一律违规（fail-closed）；
   空输入（0 行）违规，不许以没数据冒充无异常
 
@@ -136,7 +135,11 @@ def run(paths):
     print(f"silence-log-gate: total={totals['total']} "
           f"quiet={totals['quiet']} non_quiet={totals['non_quiet']} "
           f"bad={totals['bad']} violations={len(all_violations)}")
-    assert totals["quiet"] + totals["non_quiet"] + totals["bad"] == totals["total"]
+    if totals["quiet"] + totals["non_quiet"] + totals["bad"] \
+            != totals["total"]:
+        print("silence-log-gate: 计数分解对不上总数，判违规",
+              file=sys.stderr)
+        return 1
     return 1 if all_violations else 0
 
 
@@ -156,11 +159,11 @@ BAD_CASES = [
      ['{"result": "quiet", "reason": "fetch-failed"}']),
     ('坏 JSON', ['{not json']),
     ('缺 result', ['{"reason": "no-target"}']),
-    # B3: 词表封闭，词表外记 bad
+    # 词表封闭，词表外记 bad
     ('result 中文无异常不在词表', ['{"result": "无异常"}']),
     ('result no_change 不在词表', ['{"result": "no_change"}']),
     ('result ok 不在词表', ['{"result": "ok"}']),
-    # B4: 重复键 / 空输入 / probe known_item
+    # 重复键 / 空输入 / probe known_item
     ('重复 JSON 键', ['{"result": "error", "result": "quiet"}']),
     ('空输入 0 行', []),
     ('probe 缺 known_item',
@@ -171,7 +174,7 @@ BAD_CASES = [
     # 便宜项: quiet 且 count>0
     ('quiet 且 count>0 自相矛盾',
      ['{"result": "quiet", "reason": "no-target", "count": 3}']),
-    # N5: count 类型混淆 / known_item 零宽
+    # count 类型混淆 / known_item 零宽
     ('quiet count 字符串',
      ['{"result": "quiet", "reason": "no-target", "count": "3"}']),
     ('quiet count 布尔',
