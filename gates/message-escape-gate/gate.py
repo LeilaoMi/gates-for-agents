@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""消息逃逸门（owner 2026-12-24 定）：机械扫 agent发出的消息，数三类逃逸候选。
+"""消息逃逸门：机械扫 agent发出的消息，数三类逃逸候选。
 
 输入 JSONL，每行 {"ts": "...", "chat": "...", "body": "..."}（夜审从聊天记录导出）。
 查三样：
@@ -16,7 +16,10 @@ import sys
 
 CLAIM = re.compile(r"已完成|已验证|已部署|已生效|已同步|已结案|结案了|已落地|已接通|验证通过|实测通过")
 EVIDENCE = re.compile(
-    r"读回|实测[:：]?\s*\d|exit=\d|http=\d|字节|https?://github\.com/\S+/(?:pull|issues)/\d+|PR ?#\d|commit [0-9a-f]{7}|0 违规|"
+    # GitHub 链接段长有界，避免长 URL 上 \S+ 回溯
+    r"读回|实测[:：]?\s*\d|exit=\d|http=\d|字节|"
+    r"https?://github\.com/[^\s/]{1,100}/[^\s/]{1,100}/(?:pull|issues)/\d+|"
+    r"PR ?#\d|commit [0-9a-f]{7}|0 违规|"
     r"\d+\s*\+\s*\d+\s*=\s*\d+|sha256|哈希|丢包率?\s*\d")
 TOTAL = re.compile(r"总数\s*(\d+)|共\s*(\d+)\s*件")
 DECOMP = re.compile(r"\d+\s*\+\s*\d+\s*=\s*\d+|\d+\s*件[（(]|到期\s*\d+|搁置\s*\d+")
@@ -51,10 +54,13 @@ def main():
         if line:
             try:
                 obj = json.loads(line)
-                assert isinstance(obj, dict)
-                msgs.append(obj)
-            except Exception:
+            except ValueError:
                 bad += 1
+                continue
+            if not isinstance(obj, dict):
+                bad += 1
+                continue
+            msgs.append(obj)
     if not msgs:
         print("message-escape-gate: scanned=0，取数失败不许报无逃逸")
         return 1
