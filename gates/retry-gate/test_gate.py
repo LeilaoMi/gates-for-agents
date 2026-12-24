@@ -34,6 +34,15 @@ class T(unittest.TestCase):
             self.assertIsNotNone(m.check("cmd x", changed="短",
                                          ledger=led, now=1005))
 
+    def test_config_thresholds(self):
+        m = load()
+        self.assertEqual(m._thresholds({}), (3600, 2, 3))
+        self.assertEqual(
+            m._thresholds({"retry_window_seconds": 60, "retry_limit": 5,
+                           "retry_changed_limit": 1}), (60, 5, 1))
+        with self.assertRaises(SystemExit):
+            m._thresholds({"retry_limit": 0})
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
             env = dict(os.environ, GATES_HOME=d)
