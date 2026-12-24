@@ -1,35 +1,149 @@
 #!/usr/bin/env python3
-"""GitHub 写入硬门（gh-agent.py / gh-pat.py 共用，the owner 2026-12-24 批准接线）。
+"""GitHub 写入硬门（写入 wrapper 共用）。
 
-三道门，fail-closed，绕过必须带理由并写审计日志：
-1. 裸引用门：写请求 body 含裸 #编号拦下（example-swarm#117 误链旧错）。
-   例外 GH_ALLOW_BARE_REF=1 仅供代贴原话工具（原话逐字不改）。
+个性化值（自家账号、私有仓、黑板仓、成员名单、自家接口域名）全部从仓库根
+config.json 读（见 config.example.json），缺配置 fail-closed 报错，不静默放行。
+
+五道门，fail-closed，绕过必须带理由并写审计日志：
+1. 裸引用门：写请求 body 含裸 #编号拦下（跨仓误链旧错）。
+   例外 GH_ALLOW_BARE_REF=1 仅供代贴原话工具（原话逐字不改），
+   使用时必须写审计日志，写不进去不放行。
 2. 合并门：PUT /pulls/N/merge 前取 PR/文件/评论实物判定——
-   T1/T2 代码/CI 改动必须有独立 PASS 绑定当前 head（证据在 PR 评论/审查里；
-   作者自验、CI 绿、CodeRabbit 评论不算），未注册仓先分类再合。
-   旧错标本：preferred-sub-generator#43 自写自审。
-3. 黑板关单门：PATCH example-swarm issue state=closed 前查结论原话在单上，
-   只有摘要不许关。旧错标本：example-swarm#117。
-4. 派活简报门（2026-12-24 the owner 批准接入口）：POST example-swarm issue 且
-   labels 含 swarm 与任一 agent:<成员> 时，body 须过 swarm-brief-check
-   全部必填字段（含结论贴回路径二选一）；不过不许开单，派活不成立。
-   旧错标本：example-swarm#117 简报没写贴回路径，Pally 结论未上黑板。
-5. 公开面扫描门（2026-12-24 the owner 定）：公开仓写请求的 title/body/文件内容
-   命中自家接口域名或 token 形态直接拦；私有仓豁免。旧错标本：
-   checker 接口域名曾暴露在公开产物。
+   T1/T2 代码/CI 改动必须有独立 PASS 绑定当前 head（证据在 PR 评论/审查里，
+   审查成员不得是 PR 作者本人；作者自验、CI 绿、机器人评论不算），
+   未注册/不在配置内的仓先分类再合。取数非 200 一律 fail-closed 拦截。
+3. 黑板关单门：PATCH 黑板仓 issue state=closed 前查结论原话在单上，
+   原话块 sha256 必须重算对得上，只有摘要/只有哈希字样不许关。
+   目标仓不在配置内（private_repos/blackboard_repo/known_repos/注册表）时拦截。
+4. 派活简报门：开单/补标签带 swarm 与任一 agent:<成员> 标签即派活，
+   body 须过简报检查全部必填字段（含结论贴回路径）；目标仓不在配置内拦截。
+5. 公开面扫描门：公开仓写请求的 title/body/文件内容命中自家接口域名或
+   token 形态直接拦；私有仓只豁免域名，token 形态照拦。
 
 绕过：GH_GATE_BYPASS_REASON="理由" 时放行并追加审计日志
-~/.gates-for-agents/bypass.log（jsonl）。无理由不绕。
+~/.gates-for-agents/bypass.log（jsonl）。无理由不绕，日志写不进去不绕。
+
+CLI：
+  gate.py --help
+  gate.py check < request.json   # {"method":"POST","path":"/repos/o/r/issues",
+                                  #  "payload":{...}} 判定，拦截 exit 1
+  无参打印用法 exit 2，不静默 exit 0。
 """
+import hashlib
 import json
 import os
 import re
+import sys
 import time
 
-REGISTRY = os.environ.get("GATES_REGISTRY","registry.json")
-BYPASS_LOG = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/bypass.log")
-OWN_AUTHORS = {"example-agent", "ExampleOwner"}
+BYPASS_LOG = os.path.expanduser(
+    os.environ.get("GATES_HOME", "~/.gates-for-agents") + "/bypass.log")
 DOC_SUFFIXES = (".md", ".txt", ".rst")
+_REQUIRED = ["own_interface_domains", "private_repos", "blackboard_repo",
+             "own_authors", "members"]
+
+
+def _load_gate_config(required=_REQUIRED):
+    """把仓库根加入 sys.path 后动态 import 根 config.py（模块名就是 config；
+    门自身模块名不是 config，不冲突）。已有同名模块但不是本仓的，强制按路径加载。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    mod = sys.modules.get("config")
+    if mod is None or getattr(mod, "ROOT", None) != root:
+        spec = importlib.util.spec_from_file_location(
+            "config", os.path.join(root, "config.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["config"] = mod
+        spec.loader.exec_module(mod)
+    return mod.load(required=list(required))
+
+
+def _cfg():
+    return _load_gate_config()
+
+
+def _own_authors(cfg=None):
+    return set((cfg or _cfg())["own_authors"])
+
+
+def _private_repos(cfg=None):
+    return {r.lower() for r in (cfg or _cfg())["private_repos"]}
+
+
+def _blackboard_repo(cfg=None):
+    return (cfg or _cfg())["blackboard_repo"]
+
+
+def _members(cfg=None):
+    return set((cfg or _cfg())["members"])
+
+
+def _registry_path(cfg=None):
+    if os.environ.get("GATES_REGISTRY"):
+        return os.environ["GATES_REGISTRY"]
+    cfg = cfg or _cfg()
+    return cfg.get("registry_file") or "registry.json"
+
+
+def _registry_projects(cfg=None):
+    try:
+        reg = json.load(open(_registry_path(cfg), encoding="utf-8"))
+    except Exception:
+        return []
+    return reg.get("projects", []) if isinstance(reg, dict) else []
+
+
+def _known_repos(cfg=None):
+    """配置内仓全集：私有仓 + 黑板仓 + known_repos + 注册表项目仓。"""
+    cfg = cfg or _cfg()
+    known = _private_repos(cfg)
+    known.add(cfg["blackboard_repo"].lower())
+    known |= {r.lower() for r in cfg.get("known_repos", [])}
+    known |= {(p.get("repo") or "").lower()
+              for p in _registry_projects(cfg) if p.get("repo")}
+    return known
+
+
+def _own_interface_re(cfg=None):
+    domains = (cfg or _cfg())["own_interface_domains"]
+    parts = [re.escape(d) for d in domains if isinstance(d, str) and d]
+    parts.append(r"[a-z0-9-]+\.workers\.dev/[A-Za-z0-9_-]{16,}")
+    return re.compile("|".join(parts), re.I)
+
+
+TOKEN_SHAPE = re.compile(
+    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{16,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|"
+    r"glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|"
+    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|"
+    r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+
+def _audit(action, detail, reason=""):
+    """写审计日志；成功返回 True，写不进去返回 False（调用方 fail-closed）。"""
+    try:
+        os.makedirs(os.path.dirname(BYPASS_LOG), exist_ok=True)
+        with open(BYPASS_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(
+                {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                 "action": action, "detail": detail, "reason": reason},
+                ensure_ascii=False) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def _bypass(action, detail):
+    reason = os.environ.get("GH_GATE_BYPASS_REASON", "").strip()
+    if not reason:
+        return None
+    if not _audit(action, detail, reason):
+        return None  # 审计日志写不进去不许绕过
+    return f"绕过已记审计日志：{action} 理由={reason}"
 
 
 def bare_refs(text):
@@ -42,71 +156,72 @@ def bare_refs(text):
 def check_bare_refs(method, payload):
     if (method or "").upper() not in ("POST", "PATCH", "PUT") or not payload:
         return None
-    if os.environ.get("GH_ALLOW_BARE_REF") == "1":
-        return None
     try:
         obj = json.loads(payload)
     except Exception:
         return "拦下：写请求 payload 不是合法 JSON，fail-closed 不发送。"
     body = ""
     if isinstance(obj, dict):
-        body = " ".join(v for v in (obj.get("title"), obj.get("body")) if isinstance(v, str))
+        body = " ".join(v for v in (obj.get("title"), obj.get("body"))
+                        if isinstance(v, str))
     if not body:
         return None
     refs = bare_refs(body)
-    if refs and os.environ.get("GH_GATE_BYPASS_REASON", "").strip():
+    if not refs:
+        return None
+    if os.environ.get("GH_ALLOW_BARE_REF") == "1":
+        # 代贴原话例外也要留痕：审计日志写不进去不放行
+        if _audit("allow-bare-ref", "裸引用 " + ",".join(refs),
+                  "GH_ALLOW_BARE_REF=1"):
+            return None
+        return "拦下：GH_ALLOW_BARE_REF 绕过审计日志写不进去，fail-closed 不放行。"
+    if os.environ.get("GH_GATE_BYPASS_REASON", "").strip():
         return None if _bypass("bare-refs", "裸引用 " + ",".join(refs)) else \
             "拦下：绕过审计日志写不进去，fail-closed 不放行。"
-    if refs:
-        return ("拦下：body 含裸引用 " + "、".join("#" + r for r in refs)
-                + "，GitHub 会链到当前仓同号 issue/PR。跨仓改写 owner/repo#号；"
-                  "确属本仓引用或代贴原话时设 GH_ALLOW_BARE_REF=1 重发。")
-    return None
-
-
-PRIVATE_REPOS = {"exampleowner/example-swarm", "exampleowner/proxyip-longterm",
-                 "exampleowner/tg-group-digest"}
-OWN_INTERFACE = re.compile(
-    r"example-own\.workers\.dev|exampleowner\.cc\.cd|mail\.exampleowner|"
-    r"[a-z0-9-]+\.workers\.dev/[A-Za-z0-9_-]{16,}", re.I)
-TOKEN_SHAPE = re.compile(
-    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
-    r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}|"
-    r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+    return ("拦下：body 含裸引用 " + "、".join("#" + r for r in refs)
+            + "，GitHub 会链到当前仓同号 issue/PR。跨仓改写 owner/repo#号；"
+              "确属本仓引用或代贴原话时设 GH_ALLOW_BARE_REF=1 重发（会记审计）。")
 
 
 def check_public_surface(method, path, payload):
     if method not in ("POST", "PATCH", "PUT") or not payload:
         return None
+    cfg = _cfg()  # 缺配置 fail-closed，不按空域名表放行
     m = re.match(r"^/repos/([^/]+/[^/]+)/", path or "")
-    private = bool(m and m.group(1).lower() in PRIVATE_REPOS)
+    private = bool(m and m.group(1).lower() in _private_repos(cfg))
     try:
         obj = json.loads(payload)
     except Exception:
         return None  # 非 JSON 由裸引用门 fail-closed
     texts = []
+
     def collect(v):
         if isinstance(v, str):
             texts.append(v)
         elif isinstance(v, dict):
-            for x in v.values(): collect(x)
+            for x in v.values():
+                collect(x)
         elif isinstance(v, list):
-            for x in v: collect(x)
+            for x in v:
+                collect(x)
+
     if isinstance(obj, dict):
         collect(obj)  # 全字段递归扫，不设白名单
         if isinstance(obj.get("content"), str):
             import base64
             try:
-                texts.append(base64.b64decode(obj["content"]).decode("utf-8", "ignore"))
+                texts.append(base64.b64decode(obj["content"]).decode(
+                    "utf-8", "ignore"))
             except Exception:
                 pass
+    own_interface = _own_interface_re(cfg)
     for text in texts:
         if TOKEN_SHAPE.search(text):
             return ("拦下：写内容命中 token 形态（值不回显），"
                     "脱敏后重发；确需带 GH_GATE_BYPASS_REASON 记审计。")
         if private:
             continue
-        hit = OWN_INTERFACE.search(text)
+        hit = own_interface.search(text)
         if hit:
             return ("拦下：公开仓写内容命中自家接口域名（"
                     + hit.group(0)[:24] + "…），脱敏后重发；确需带 "
@@ -114,60 +229,66 @@ def check_public_surface(method, path, payload):
     return None
 
 
-def tier_of(repo):
-    try:
-        reg = json.load(open(REGISTRY, encoding="utf-8"))
-    except Exception:
-        return None
-    for p in reg.get("projects", []):
+def tier_of(repo, cfg=None):
+    for p in _registry_projects(cfg):
         if (p.get("repo") or "").lower() == repo.lower():
             return p.get("tier")
     return None
 
 
-MEMBERS = {"Wabi", "Cue", "Pally", "Sable", "Fo", "Mateo", "Gemini", "Fedorito",
-           "GetPod", "Today", "Hark", "Pickle", "Instinct", "Polsia", "Freebuff",
-           "Zapia", "ChatGPT", "Particle-1", "Sai", "Codex", "Antigravity",
-           "Freepi", "Copilot"}
+_ORIGINAL_BLOCK = re.compile(
+    r"<!-- original-begin sha256=([0-9a-f]{64}) -->\n(.*?)\n<!-- original-end -->",
+    re.S)
+
+
+def _original_block_hash(body):
+    """原话块哈希重算校验：块存在且 sha256(块内容) 与声明一致才返回哈希，
+    否则 None。只写哈希字样、块被改过都不算。"""
+    m = _ORIGINAL_BLOCK.search(body or "")
+    if not m:
+        return None
+    inner = m.group(2)
+    for cand in (inner, inner + "\n"):
+        if hashlib.sha256(cand.encode()).hexdigest() == m.group(1):
+            return m.group(1)
+    return None
 
 
 def _evidence_verdict(ev, pr_author, head, fetch=None):
-    """v2 口径（Pally 2026-12-24 FAIL 修订）：只认自家账号贴出的成员原话
-    （自贴头 [成员] 或代贴头），陌生账号不算；完整 head；裁决锚定字段。"""
+    """只认自家账号贴出的成员原话（自贴头 [成员] 或代贴头），陌生账号不算；
+    审查成员不得是 PR 作者本人；完整 head；原话块哈希重算；裁决锚定字段；
+    黑板评论链接取回核同一哈希原话块。"""
+    cfg = _cfg()
     body = ev.get("body") or ""
     author = ev.get("author") or ""
-    if head not in body or author not in OWN_AUTHORS:
+    if head not in body or author not in _own_authors(cfg):
         return None
     head_lines = "\n".join(body.splitlines()[:3])
     m = re.search(r"代贴原话｜成员：([A-Za-z][\w\-]*)", head_lines) or \
         re.match(r"\s*\[([A-Za-z][\w\-]*)\]", head_lines)
-    if not m or m.group(1) not in MEMBERS:
+    if not m or m.group(1) not in _members(cfg):
         return None
-    import hashlib
-    m2 = re.search(r"<!-- original-begin sha256=([0-9a-f]{64}) -->\n(.*?)\n<!-- original-end -->",
-                   body, re.S)
-    if not m2:
-        return None  # 证据须含原话块，防自贴伪造（审查 G10）
-    inner = m2.group(2)
-    candidates = [inner, inner + "\n"]
-    if hashlib.sha256(candidates[0].encode()).hexdigest() != m2.group(1) and \
-            hashlib.sha256(candidates[1].encode()).hexdigest() != m2.group(1):
-        return None  # 哈希对不上原话，伪造或被改
-    # 黑板交叉核对（the owner 2026-12-24 最优解）：证据须带黑板评论链接，
-    # 门自己取回黑板原话核哈希；无出处或对不上不认。
-    link = re.search(r"github\.com/exampleowner/example-swarm/(?:issues|pull)/\d+#issuecomment-(\d+)",
-                     body, re.I)
+    reviewer = m.group(1)
+    if pr_author and reviewer.lower() == pr_author.lower():
+        return None  # 合并作者≠审查者：自写自审不算独立审查
+    block_hash = _original_block_hash(body)
+    if not block_hash:
+        return None  # 证据须含原话块且哈希重算对得上，防自贴伪造
+    blackboard = _blackboard_repo(cfg)
+    link = re.search(r"github\.com/" + re.escape(blackboard) +
+                     r"/(?:issues|pull)/\d+#issuecomment-(\d+)", body, re.I)
     if not link or fetch is None:
         return None
-    code, comment = fetch(f"/repos/exampleowner/example-swarm/issues/comments/{link.group(1)}")
+    code, comment = fetch(
+        f"/repos/{blackboard}/issues/comments/{link.group(1)}")
     if code != 200 or not isinstance(comment, dict):
         return None
     cbody = comment.get("body") or ""
     cauthor = (comment.get("user") or {}).get("login") or ""
-    if cauthor not in OWN_AUTHORS and cauthor not in MEMBERS:
+    if cauthor not in _own_authors(cfg) and cauthor not in _members(cfg):
         return None  # 黑板评论作者不是自家账号或成员
-    if m2.group(1) not in cbody or "original-begin" not in cbody:
-        return None  # 黑板上没有同一哈希的原话块
+    if _original_block_hash(cbody) != block_hash:
+        return None  # 黑板上没有同一哈希且重算对得上的原话块
     hits = re.findall(r"裁决[：:]\s*(PASS\+NOTES|PASS|FAIL)\b", body)
     if not hits:
         hits = re.findall(r"(?m)^\s*(PASS\+NOTES|PASS|FAIL)\b", body)
@@ -178,7 +299,7 @@ def _evidence_verdict(ev, pr_author, head, fetch=None):
 
 def merge_decision(pr, files, evidence, tier, fetch=None):
     if tier is None:
-        return False, f"拦：{pr.get('repo')} 不在注册表，先分类（T1/T2/T3）再合并"
+        return False, f"拦：{pr.get('repo')} 不在注册表/配置内，先分类（T1/T2/T3）再合并"
     if tier == "T3":
         return True, "T3 登记不投入，放行"
     if files and all(f.lower().endswith(DOC_SUFFIXES) for f in files):
@@ -196,40 +317,30 @@ def merge_decision(pr, files, evidence, tier, fetch=None):
     if verdict == "FAIL":
         return False, f"拦：head {head[:7]} 有独立 FAIL 且未被新 PASS 覆盖"
     return False, (f"拦：T1/T2 代码/CI 改动无独立 PASS 绑定 head {head[:7]}"
-                   "（证据须在 PR 评论/审查里；作者自验、CI 绿、CodeRabbit 不算）。"
+                   "（证据须在 PR 评论/审查里，审查者不得是作者本人；"
+                   "作者自验、CI 绿、机器人评论不算）。"
                    "先派独立审查，原话贴回 PR 再合。")
 
 
 def close_decision(repo, comments):
-    if repo.lower() != "exampleowner/example-swarm":
-        return True, "非黑板仓，放行"
+    cfg = _cfg()
+    if repo.lower() != _blackboard_repo(cfg).lower():
+        if repo.lower() not in _known_repos(cfg):
+            return False, (f"拦：关单目标仓 {repo} 不在配置内"
+                           "（private_repos/blackboard_repo/known_repos/注册表），"
+                           "先登记配置再关单，不静默放行")
+        return True, "配置内非黑板仓，放行"
     for c in comments:
-        body = c.get("body") or ""
-        if ("original-begin" in body and "sha256:" in body) or ("代贴原话" in body and "sha256:" in body):
-            return True, "结论原话已在单上，放行关单"
-    return False, "拦：黑板单上没有结论原话（只有摘要不算），先贴原话再关单"
-
-
-def _bypass(action, detail):
-    reason = os.environ.get("GH_GATE_BYPASS_REASON", "").strip()
-    if not reason:
-        return None
-    try:
-        os.makedirs(os.path.dirname(BYPASS_LOG), exist_ok=True)
-        f = open(BYPASS_LOG, "a", encoding="utf-8")
-    except OSError:
-        return None  # 审计日志写不进去不许绕过
-    with f:
-        f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                            "action": action, "detail": detail,
-                            "reason": reason}, ensure_ascii=False) + "\n")
-    return f"绕过已记审计日志：{action} 理由={reason}"
+        if _original_block_hash(c.get("body") or ""):
+            return True, "结论原话已在单上且 sha256 重算对得上，放行关单"
+    return False, ("拦：黑板单上没有哈希重算对得上的结论原话块"
+                   "（只有摘要或只有 sha256 字样不算），先贴原话再关单")
 
 
 def normalize_path(path):
     """归一化写入路径：剥完整 URL 的 scheme+host、query、尾斜杠，整体小写。
     GitHub repo/标签大小写不敏感，门匹配必须同口径，否则完整 URL 与
-    大小写变体可绕过全部硬门（2026-12-24 fresh-eyes B1/B2）。"""
+    大小写变体可绕过全部硬门。"""
     p = re.sub(r"^https?://[^/]+", "", path or "")
     p = p.split("?")[0].rstrip("/")
     from urllib.parse import unquote
@@ -238,7 +349,8 @@ def normalize_path(path):
     parts = []
     for seg in p.split("/"):
         if seg == "..":
-            if parts: parts.pop()
+            if parts:
+                parts.pop()
         elif seg not in ("", "."):
             parts.append(seg)
     return "/" + "/".join(parts).lower()
@@ -257,13 +369,15 @@ def _labels_of(obj):
 
 
 def check_dispatch_brief(method, path, payload, fetch=None):
-    """派活简报门：黑板开单/补标签带 swarm+agent: 即派活，body 须过简报检查。
-    PATCH 两步开单同样查（B3）：payload 无 body 时回读现单 body。"""
-    is_create = method == "POST" and path == "/repos/exampleowner/example-swarm/issues"
-    m = re.match(r"^/repos/exampleowner/example-swarm/issues/(\d+)$", path)
-    is_patch = method == "PATCH" and bool(m)
-    m2 = re.match(r"^/repos/exampleowner/example-swarm/issues/(\d+)/labels$", path)
-    is_labels = method in ("POST", "PUT") and bool(m2)
+    """派活简报门：任一仓开单/补标签带 swarm+agent: 即派活，body 须过简报检查；
+    目标仓不在配置内直接拦截。PATCH 两步开单同样查：payload 无 body 时回读现单。"""
+    m = re.match(r"^/repos/([^/]+/[^/]+)/issues(?:/(\d+)(/labels)?)?$", path)
+    if not m:
+        return None
+    repo, num, labels_suffix = m.group(1), m.group(2), m.group(3)
+    is_create = method == "POST" and num is None
+    is_patch = method == "PATCH" and num is not None and not labels_suffix
+    is_labels = method in ("POST", "PUT") and bool(labels_suffix)
     if not (is_create or is_patch or is_labels):
         return None
     try:
@@ -273,32 +387,39 @@ def check_dispatch_brief(method, path, payload, fetch=None):
     if not isinstance(obj, dict):
         return "拦下：写请求 payload 不是 JSON 对象，fail-closed 不发送。"
     labels = _labels_of(obj)
-    num = (m or m2).group(1) if (m or m2) else None
     body = obj.get("body")
-    if "swarm" not in labels or not any(l.startswith("agent:") for l in labels):
+    is_dispatch = "swarm" in labels and any(
+        l.startswith("agent:") for l in labels)
+    if not is_dispatch:
         # PATCH 只改 body 不带标签：现单已是派活单时同样查新 body，防事后改坏
         if is_patch and isinstance(body, str) and fetch is not None:
-            code, issue = fetch(f"/repos/ExampleOwner/example-swarm/issues/{num}")
+            code, issue = fetch(f"/repos/{repo}/issues/{num}")
             if code == 200 and isinstance(issue, dict):
                 cur = _labels_of(issue)
                 if "swarm" not in cur or not any(
                         l.startswith("agent:") for l in cur):
                     return None
             else:
-                return f"拦：改 body 前读不到黑板单实物（HTTP {code}），fail-closed"
+                return f"拦：改 body 前读不到派活单实物（HTTP {code}），fail-closed"
         else:
             return None
+    cfg = _cfg()
+    if repo.lower() not in _known_repos(cfg):
+        return (f"拦：派活目标仓 {repo} 不在配置内"
+                "（private_repos/blackboard_repo/known_repos/注册表），"
+                "先登记配置再派活，不静默放行")
     if not isinstance(body, str) and num and fetch is not None:
-        code, issue = fetch(f"/repos/ExampleOwner/example-swarm/issues/{num}")
+        code, issue = fetch(f"/repos/{repo}/issues/{num}")
         if code != 200 or not isinstance(issue, dict):
-            return f"拦：补标签前读不到黑板单实物（HTTP {code}），fail-closed"
+            return f"拦：补标签前读不到派活单实物（HTTP {code}），fail-closed"
         body = issue.get("body")
     if not isinstance(body, str):
         body = ""
     try:
         import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "sbc", os.environ.get("SWARM_BRIEF_CHECK","swarm-brief-check.py"))
+        checker = os.environ.get("SWARM_BRIEF_CHECK") or \
+            cfg.get("brief_check_file") or "swarm-brief-check.py"
+        spec = importlib.util.spec_from_file_location("sbc", checker)
         sbc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sbc)
         missing = sbc.check(body)
@@ -306,12 +427,29 @@ def check_dispatch_brief(method, path, payload, fetch=None):
         return f"拦：简报检查器加载失败（{e}），fail-closed 不开单。"
     if missing:
         return ("拦：派活简报不合格，缺/错：" + "；".join(missing)
-                + "。补齐简报字段再开单（模板 references/brief-template.md）。")
+                + "。补齐简报字段再开单。")
+    return None
+
+
+def _fetch_all(fetch, base):
+    """分页取全；任一页非 200 / 非列表 / 超 100 页返回 None（fail-closed，
+    取数失败不许当成空集放行）。"""
+    out, page = [], 1
+    while page <= 100:
+        code, items = fetch(f"{base}?per_page=100&page={page}")
+        if code != 200 or not isinstance(items, list):
+            return None
+        out += items
+        if len(items) < 100:
+            return out
+        page += 1
     return None
 
 
 def gate_write(method, path, payload, fetch):
-    """返回 None 放行，或拦截理由字符串。fetch(path)->(code,obj) 只读取实物。"""
+    """返回 None 放行，或拦截理由字符串。fetch(path)->(code,obj) 只读取实物。
+    缺配置 raise SystemExit（fail-closed）。"""
+    cfg = _cfg()
     blocked = check_bare_refs(method, payload)
     if blocked:
         return blocked
@@ -320,7 +458,8 @@ def gate_write(method, path, payload, fetch):
     if blocked:
         return None if _bypass("public-surface", blocked) else blocked
     method = (method or "").upper()
-    if ("/import/" in path or path.endswith("/import")) and method in ("POST", "PUT", "PATCH"):
+    if ("/import/" in path or path.endswith("/import")) and \
+            method in ("POST", "PUT", "PATCH"):
         blocked = "拦：Issue Import 端点绕过简报门，默认不放行；确需带 GH_GATE_BYPASS_REASON 记审计。"
         return None if _bypass("import", blocked) else blocked
     if path == "/graphql" and method == "POST":
@@ -329,44 +468,35 @@ def gate_write(method, path, payload, fetch):
         return None if _bypass("graphql", blocked) else blocked
     blocked = check_dispatch_brief(method, path, payload, fetch)
     if blocked:
-        return None if _bypass("dispatch-brief example-swarm", blocked) else blocked
+        return None if _bypass("dispatch-brief", blocked) else blocked
     m = re.match(r"^/repos/([^/]+/[^/]+)/pulls/(\d+)/merge$", path)
     if method == "PUT" and m:
         repo, num = m.group(1), m.group(2)
         code, pr = fetch(f"/repos/{repo}/pulls/{num}")
         if code != 200 or not isinstance(pr, dict):
             return f"拦：合并前读不到 PR 实物（HTTP {code}），fail-closed"
-        def fetch_all(base):
-            out, page = [], 1
-            while page <= 100:
-                _, items = fetch(f"{base}?per_page=100&page={page}")
-                if not isinstance(items, list) or not items:
-                    break
-                out += items
-                if len(items) < 100:
-                    break
-                page += 1
-            else:
-                return None  # 超过 100 页取不全，fail-closed
-            return out
-        files = fetch_all(f"/repos/{repo}/pulls/{num}/files")
+        files = _fetch_all(fetch, f"/repos/{repo}/pulls/{num}/files")
         if files is None:
-            return "拦：PR 文件超过 10000 个取不全，fail-closed"
-        comments = fetch_all(f"/repos/{repo}/issues/{num}/comments")
-        reviews = fetch_all(f"/repos/{repo}/pulls/{num}/reviews")
+            return "拦：PR 文件取数失败或超过 10000 个取不全，fail-closed"
+        comments = _fetch_all(fetch, f"/repos/{repo}/issues/{num}/comments")
+        reviews = _fetch_all(fetch, f"/repos/{repo}/pulls/{num}/reviews")
         if comments is None or reviews is None:
-            return "拦：PR 评论/审查超过 10000 条取不全，fail-closed"
-        evidence = [{"author": (c.get("user") or {}).get("login"), "body": c.get("body"),
-                     "created_at": c.get("created_at") or c.get("submitted_at") or ""}
+            return "拦：PR 评论/审查取数失败或超过 10000 条取不全，fail-closed"
+        evidence = [{"author": (c.get("user") or {}).get("login"),
+                     "body": c.get("body"),
+                     "created_at": c.get("created_at") or
+                     c.get("submitted_at") or ""}
                     for c in comments if isinstance(c, dict)]
-        evidence += [{"author": (r.get("user") or {}).get("login"), "body": r.get("body"),
-                      "created_at": r.get("submitted_at") or r.get("created_at") or ""}
+        evidence += [{"author": (r.get("user") or {}).get("login"),
+                      "body": r.get("body"),
+                      "created_at": r.get("submitted_at") or
+                      r.get("created_at") or ""}
                      for r in reviews if isinstance(r, dict)]
         allow, reason = merge_decision(
             {"author": (pr.get("user") or {}).get("login"),
              "head_sha": (pr.get("head") or {}).get("sha"), "repo": repo},
             [f.get("filename", "") for f in files if isinstance(f, dict)],
-            evidence, tier_of(repo), fetch)
+            evidence, tier_of(repo, cfg), fetch)
         if allow:
             return None
         return None if _bypass(f"merge {repo}#{num}", reason) else reason
@@ -378,14 +508,68 @@ def gate_write(method, path, payload, fetch):
             obj = {}
         if isinstance(obj, dict) and obj.get("state") == "closed":
             repo, num = m.group(1), m.group(2)
-            if repo.lower() == "exampleowner/example-swarm":
-                code, comments = fetch(f"/repos/{repo}/issues/{num}/comments?per_page=100")
-                if code != 200:
-                    return f"拦：关单前读不到黑板单评论（HTTP {code}），fail-closed"
+            if repo.lower() not in _known_repos(cfg):
+                blocked = (f"拦：关单目标仓 {repo} 不在配置内"
+                           "（private_repos/blackboard_repo/known_repos/注册表），"
+                           "先登记配置再关单，不静默放行")
+                return None if _bypass(f"close {repo}#{num}", blocked) \
+                    else blocked
+            if repo.lower() == _blackboard_repo(cfg).lower():
+                comments = _fetch_all(
+                    fetch, f"/repos/{repo}/issues/{num}/comments")
+                if comments is None:
+                    return "拦：关单前读不到黑板单评论（取数失败），fail-closed"
                 allow, reason = close_decision(
-                    repo, [{"body": c.get("body")} for c in (comments or [])
+                    repo, [{"body": c.get("body")} for c in comments
                            if isinstance(c, dict)])
                 if allow:
                     return None
-                return None if _bypass(f"close {repo}#{num}", reason) else reason
+                return None if _bypass(f"close {repo}#{num}", reason) \
+                    else reason
     return None
+
+
+USAGE = """用法：
+  gate.py --help            显示本用法
+  gate.py check             stdin 读 JSON {"method","path","payload"} 判定一次写请求
+                            payload 可为对象或 JSON 字符串；放行 exit 0，拦截 exit 1
+  无参/未知参数打印本用法 exit 2（不静默 exit 0）"""
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args in (["--help"], ["-h"]):
+        print(USAGE)
+        print(__doc__)
+        return 0
+    if args == ["check"]:
+        try:
+            req = json.load(sys.stdin)
+            method, path = req["method"], req["path"]
+            payload = req.get("payload")
+            if isinstance(payload, (dict, list)):
+                payload = json.dumps(payload, ensure_ascii=False)
+        except Exception as e:
+            print(f"gh-gate: stdin 不是合法判定请求 JSON（{e}）", file=sys.stderr)
+            print(USAGE, file=sys.stderr)
+            return 2
+
+        def fetch(_path):
+            return 0, None  # CLI 无取数通道：需实物的门 fail-closed 拦截
+
+        try:
+            blocked = gate_write(method, path, payload, fetch)
+        except SystemExit as e:
+            print(f"gh-gate: {e}", file=sys.stderr)
+            return 2
+        if blocked:
+            print(blocked)
+            return 1
+        print("gh-gate: 放行")
+        return 0
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
