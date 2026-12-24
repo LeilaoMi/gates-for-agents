@@ -7,6 +7,7 @@
 另：run-tests.py 只 glob gates/*/test_gate.py，tools/test_hook_guard.py
 不在发现范围内，故本文件子进程串跑它，使 hook-guard 回归测试能被
 run-tests.py 发现执行（不改 run-tests.py、不另建门目录）。"""
+import hashlib
 import importlib.util
 import json
 import os
@@ -57,8 +58,23 @@ elif re.search(r"/pulls/\\d+/files$", path):
     if mode == "files-page2":
         out([{"filename": f"doc{i}.md"} for i in range(100)]
             if page == 1 else [{"filename": "code.py"}])
-    name = "README.md" if mode == "docs-only" or num >= 1000 else "code.py"
+    name = "README.md" if mode in ("docs-only", "files-truncated",
+                                   "files-count-mismatch") or num >= 1000 \
+        else "code.py"
     out([{"filename": name}])
+elif re.search(r"/pulls/\\d+$", path):
+    num = int(re.search(r"/pulls/(\\d+)$", path).group(1))
+    if mode == "pr-detail-fail":
+        sys.exit(3)
+    if mode == "files-truncated":
+        out({"number": num, "changed_files": 3001})
+    if mode == "files-count-mismatch":
+        out({"number": num, "changed_files": 5})
+    if mode == "files-page2":
+        out({"number": num, "changed_files": 101})
+    if mode == "cross-page-pulls":
+        out({"number": num, "changed_files": 1})
+    out({"number": num, "changed_files": 1})
 elif re.search(r"/pulls/\\d+/reviews$", path):
     if mode == "reviews-page2-bad":
         out([{"user": {"login": "x"}, "body": ""} for _ in range(100)]
@@ -254,6 +270,103 @@ class T(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, mode + r.stdout + r.stderr)
                 self.assertIn("不是 dict", r.stderr, mode)
                 self.assertIn("失败 1", r.stdout, mode)
+
+
+
+class TestFilesCompleteness(T):
+    """文件清单完整性：changed_files 总数对账，截断不豁免不计已查。"""
+
+    def test_truncated_and_mismatch_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            # changed_files=3001 超接口上限、清单只有文档前缀：
+            # 不许纯文档豁免，登记取数失败 exit 2
+            r = self.run_audit(d, "files-truncated")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("changed_files=3001", r.stderr)
+            self.assertIn("不做纯文档豁免", r.stderr)
+            self.assertIn("纯文档豁免 0", r.stdout)
+            self.assertIn("覆盖计数：应查 1 = 已查 0 + 失败 1 + 未覆盖 0",
+                          r.stdout)
+            # 清单条数与总数不一致：同样失败
+            r = self.run_audit(d, "files-count-mismatch")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("不一致", r.stderr)
+            # PR 详情取不到：完整性无法证明，失败不豁免
+            r = self.run_audit(d, "pr-detail-fail")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("覆盖计数：应查 1 = 已查 0 + 失败 1 + 未覆盖 0",
+                          r.stdout)
+
+
+
+class TestHandoverChain(T):
+    """串联验收：限权助理提交 → 独立读回核作者与原文 → 关单 → 夜审。
+
+    四条路径分别断言状态推进条件、关单结果与审计退出码：
+    自贴（绑定 login）、只可写不可读回（回执无直链先待核验、
+    调度者读回后才关）、授权代贴、取数不全（夜审 exit 2）。"""
+
+    def _gh_gate(self, d):
+        config = os.path.join(d, "config.json")
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump({
+                "own_interface_domains": ["example-own.workers.dev"],
+                "private_repos": ["exampleowner/example-swarm"],
+                "blackboard_repo": "exampleowner/example-swarm",
+                "own_authors": ["example-agent"],
+                "authorized_posters": ["dispatcher-bot"],
+                "members": ["MemberA"],
+                "member_logins": {"MemberA": "member-a-login"},
+                "known_repos": ["exampleowner/example-public"],
+            }, f)
+        os.environ["GATES_CONFIG"] = config
+        os.environ["GATES_HOME"] = os.path.join(d, "home")
+        spec = importlib.util.spec_from_file_location(
+            "gh_gate_chain", os.path.join(ROOT, "gates", "gh-gate", "gate.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    @staticmethod
+    def _body(head_line):
+        inner = "裁决：PASS\n独立审查结论原文。"
+        digest = hashlib.sha256(inner.encode()).hexdigest()
+        return ("%s\n<!-- original-begin sha256=%s -->\n%s\n"
+                "<!-- original-end -->" % (head_line, digest, inner))
+
+    def _close(self, m, comments):
+        return m.gate_write(
+            "PATCH", "/repos/exampleowner/example-swarm/issues/9",
+            json.dumps({"state": "closed"}),
+            lambda p: (200, comments))
+
+    def test_chain(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = self._gh_gate(d)
+            self_body = self._body("[MemberA] 独立审查")
+            # 1 自贴：绑定 login 发布原话，独立读回核过后关单放行
+            self.assertIsNone(self._close(m, [
+                {"user": {"login": "member-a-login"}, "body": self_body}]))
+            # 2 只可写不可读回：只有回执、无评论直链、黑板尚无可读回
+            #   原话时状态停「已提交待读回」，关单门拦（无原话证据）；
+            #   调度者读回确认发布账号与原文后，同一单关单放行
+            blocked = self._close(m, [
+                {"user": {"login": "member-a-login"},
+                 "body": "已提交，链接取不到。"}])
+            self.assertIsNotNone(blocked)
+            self.assertIsNone(self._close(m, [
+                {"user": {"login": "member-a-login"}, "body": self_body}]))
+            # 3 授权代贴：代贴头 + 获准代贴者放行；陌生账号代贴拦
+            relay_body = self._body("代贴原话｜成员：MemberA")
+            self.assertIsNone(self._close(m, [
+                {"user": {"login": "dispatcher-bot"}, "body": relay_body}]))
+            self.assertIsNotNone(self._close(m, [
+                {"user": {"login": "stranger"}, "body": relay_body}]))
+            # 4 取数不全：夜审文件清单截断 exit 2，不报无逃逸
+            r = self.run_audit(d, "files-truncated")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("未覆盖 0", r.stdout)
+            self.assertIn("失败 1", r.stdout)
 
 
 class TestHookGuardDiscovered(unittest.TestCase):
