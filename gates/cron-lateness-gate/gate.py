@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cron-lateness-gate: 定时任务迟到双札门（the owner 2026-12-24 批准）。
+"""cron-lateness-gate: 定时任务迟到双札门（owner 2026-12-24 批准）。
 
 设计借鉴 25ch vm 板 #6603，未经上游实测，我们自己量：
 迟到补跑不洗白。一行两札：到了 / 迟了。执行分母（实际启动数）与
@@ -26,11 +26,33 @@ nan/inf/≤0/非数字报错 exit 2；空输入（0 行）违规 exit 1。
 """
 import json
 import math
+import os
 import re
 import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+
+
+def _config_threshold():
+    """迟到阈值：config.json 的 cron_lateness_threshold_minutes 优先，
+    无配置文件时用通用默认 30 分钟（--threshold-min 可显式覆盖）。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    mod = sys.modules.get("config")
+    if mod is None or getattr(mod, "ROOT", None) != root:
+        spec = importlib.util.spec_from_file_location(
+            "config", os.path.join(root, "config.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["config"] = mod
+        spec.loader.exec_module(mod)
+    if not os.path.isfile(mod.config_path()):
+        return 30
+    value = mod.load().get("cron_lateness_threshold_minutes", 30)
+    return value
 
 
 def no_dupes(pairs):
@@ -238,9 +260,12 @@ def self_test():
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args in (["--help"], ["-h"]):
+        print(__doc__)
+        sys.exit(0)
     if args == ["--self-test"]:
         sys.exit(self_test())
-    threshold, fail_on_late, files = 30, False, []
+    threshold, fail_on_late, files = _config_threshold(), False, []
     i = 0
     while i < len(args):
         if args[i] == "--threshold-min" and i + 1 < len(args):
@@ -264,6 +289,10 @@ if __name__ == "__main__":
         else:
             files.append(args[i])
             i += 1
+    if not valid_threshold(threshold):
+        print(f"cron-lateness-gate: 阈值须有限正数，实得 {threshold!r}",
+              file=sys.stderr)
+        sys.exit(2)
     if len(files) > 1:
         print(f"cron-lateness-gate: 只接受一个文件，实得 {len(files)} 个",
               file=sys.stderr)
