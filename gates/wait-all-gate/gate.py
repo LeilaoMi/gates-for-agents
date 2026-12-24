@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """等齐门（the owner 2026-12-24 定）：多 agent 审查名册全集登记，结论没齐不许汇总裁决。
 
-状态文件 ~/workspace/gates/wait-all/<task>.json：{roster, received, waivers}
+状态文件 ~/.gates-for-agents/wait-all/<task>.json：{roster, received, waivers}
 用法：
   wait-all-gate.py init <task> 名1,名2,...     # 登记全集
   wait-all-gate.py add <task> <名>             # 记一份结论到齐
@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-DIR = os.path.expanduser("~/workspace/gates/wait-all")
+DIR = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/wait-all")
 
 
 def _path(task):
