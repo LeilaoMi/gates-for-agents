@@ -1,0 +1,17 @@
+{
+  "_说明": "复制为 registry.json 后填自己的值，并用环境变量 GATES_REGISTRY 指向它。字段口径以 gates/swarm-dispatch-gate/gate.py 与 gates/gh-gate/gate.py 实际读取的为准：members[].name/self_post、backup_compute[].name、projects[].repo/tier。",
+  "members": [
+    {"name": "agent-a", "self_post": true, "circle": "core", "channel": "mcp"},
+    {"name": "agent-b", "self_post": true, "circle": "core", "channel": "api"},
+    {"name": "agent-c", "self_post": false, "circle": "blackboard", "channel": "relay"}
+  ],
+  "backup_compute": [
+    {"name": "backup-cli-1", "note": "备用算力默认不能自贴，结论走代贴原话"}
+  ],
+  "projects": [
+    {"repo": "example/prod-service", "tier": "T1"},
+    {"repo": "example/helper-tool", "tier": "T2"},
+    {"repo": "example/archived-fork", "tier": "T3"}
+  ],
+  "blackboard_repo": "example/blackboard"
+}
