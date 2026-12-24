@@ -321,7 +321,7 @@ def main(argv=None):
                 allow, reason = gh_gate.merge_decision(
                     {"author": _sub_dict(pr, "user").get("login"),
                      "head_sha": _sub_dict(pr, "head").get("sha"),
-                     "repo": repo},
+                     "repo": repo, "number": num},
                     filenames, evidence, p["tier"], fetch)
             except SystemExit as e:
                 print(e, file=sys.stderr)
