@@ -10,7 +10,8 @@ config.json 读（见 config.example.json），缺配置 fail-closed 报错，�
    使用时必须写审计日志，写不进去不放行。
 2. 合并门：PUT /pulls/N/merge 前取 PR/文件/评论实物判定——
    T1/T2 代码/CI 改动必须有独立 PASS 绑定当前 head（证据在 PR 评论/审查里，
-   审查成员不得是 PR 作者本人；作者自验、CI 绿、机器人评论不算），
+   审查成员不得是 PR 作者本人——按 config 的 member_logins 绑定 login 比对，
+   未绑定时退回成员名与作者 login 同名比对；作者自验、CI 绿、机器人评论不算），
    未注册/不在配置内的仓先分类再合。取数非 200 一律 fail-closed 拦截。
 3. 黑板关单门：PATCH 黑板仓 issue state=closed 前查结论原话在单上，
    原话块 sha256 必须重算对得上，只有摘要/只有哈希字样不许关。
@@ -81,6 +82,23 @@ def _members(cfg=None):
     return set((cfg or _cfg())["members"])
 
 
+def _member_login(reviewer, cfg=None):
+    """成员名 -> GitHub login 绑定（config 可选键 member_logins）。
+    返回 (login, ok)：未绑定 login=None、ok=True；绑定值损坏 ok=False
+    （调用方 fail-closed，不按未绑定放行）。键名大小写不敏感。"""
+    raw = (cfg or _cfg()).get("member_logins")
+    if raw is None:
+        return None, True
+    if not isinstance(raw, dict):
+        return None, False
+    for name, login in raw.items():
+        if isinstance(name, str) and name.lower() == reviewer.lower():
+            if isinstance(login, str) and login.strip():
+                return login.strip(), True
+            return None, False
+    return None, True
+
+
 def _registry_path(cfg=None):
     if os.environ.get("GATES_REGISTRY"):
         return os.environ["GATES_REGISTRY"]
@@ -92,7 +110,8 @@ def _registry_path(cfg=None):
 
 def _registry_projects(cfg=None):
     try:
-        reg = json.load(open(_registry_path(cfg), encoding="utf-8"))
+        with open(_registry_path(cfg), encoding="utf-8") as f:
+            reg = json.load(f)
     except Exception:
         return []
     return reg.get("projects", []) if isinstance(reg, dict) else []
@@ -271,8 +290,19 @@ def _evidence_verdict(ev, pr_author, head, fetch=None):
     if not m or m.group(1) not in _members(cfg):
         return None
     reviewer = m.group(1)
-    if pr_author and reviewer.lower() == pr_author.lower():
-        return None  # 合并作者≠审查者：自写自审不算独立审查
+    # 作者自审比对须同命名域：成员名与 GitHub login 不是一回事。
+    # 有 member_logins 绑定时比绑定 login 与 pr_author login（大小写不敏感）；
+    # 无绑定时退回成员名与 pr_author 同名比对——这挡不住同账号多成员自贴
+    # （作者账号贴上另一个成员名的原话），故 SPEC 建议绑定必填。
+    bound_login, binding_ok = _member_login(reviewer, cfg)
+    if not binding_ok:
+        return None  # 绑定配置损坏，fail-closed 不认这份证据
+    if pr_author:
+        if bound_login is not None:
+            if bound_login.lower() == pr_author.lower():
+                return None  # 审查成员绑定的就是作者账号：自写自审
+        elif reviewer.lower() == pr_author.lower():
+            return None  # 未绑定且同名：自写自审不算独立审查
     block_hash = _original_block_hash(body)
     if not block_hash:
         return None  # 证据须含原话块且哈希重算对得上，防自贴伪造
