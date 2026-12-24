@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""copy-state-gate: 副本带状态同行门（the owner 2026-12-24 批准）。
+
+设计借鉴 25ch vm 板 #12803，未经上游实测，我们自己量：
+抄录/摘要副本须带来源+日期+状态，只抄正文的副本会在原状态过期后
+继续以“正确”的脸活着。标记格式（写在副本旁，一行内闭合）：
+  〔副本 来源：<出处> 日期：2026-12-24 状态：<现行/暂定/未决…>〕
+校验（2026-12-24 fresh-eyes B6 后）：
+- 三字段齐全，同一标记内字段不得重复；标记容忍 〔 后空格
+- 状态白名单 {现行, 暂定, 未决}，其余（含过期了/作废）违规；
+  过期副本应降未决或删除，不得继续当现行引用
+- 日期只认 YYYY-MM-DD（20261224 违规），须为合法日期、不得在未来；
+  状态=现行且日期距今 >90 天违规（阈值 MAX_CURRENT_AGE_DAYS，
+  改阈值改该常量并在此注明理由）
+- 围栏代码块（``` 或 ~~~）内与行内代码段是示例，豁免不查；
+  未闭合围栏本身违规，其后标记按真实标记查（复审 N4，与
+  rule-ledger 同口径），不许借未闭合围栏吞噬标记
+- 每个 〔副本 起头都须在同一行有对应 〕 闭合，同行好标记后跟
+  未闭合标记同样违规（N4）；来源字段须有可见内容，零宽填充违规
+
+诚实标注局限：本门只查已用 〔副本 …〕 标记的副本；
+未标记的抄录查不出来，不等于不存在。行内代码豁免的代价是
+把真标记整体放进反引号也查不出来，这是已知局限，不假装解决。
+标记靠写的人自觉，夜审抽查未标记抄录是另一道工序，本工具不冒充。
+
+用法: copy-state-gate.py [file.md ...]
+      无参数默认扫 ~/AGENTS.md ~/MEMORY.md ~/TOOLS.md（只读）
+      --self-test 跑自测
+退出码: 0 全过 / 1 有违规 / 2 用法错误
+"""
+import re
+import sys
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+def beijing_today():
+    # 日期口径是北京时间；VM 系统时区可能是 UTC，凌晨会差一天。
+    return datetime.now(ZoneInfo("Asia/Shanghai")).date()
+
+DEFAULT_FILES = ["~/AGENTS.md", "~/MEMORY.md", "~/TOOLS.md"]
+MARKER = re.compile(r"〔\s*副本([^〕]*)〕")
+MARKER_START = re.compile(r"〔\s*副本")
+FIELD_NAMES = ("来源", "日期", "状态")
+# 值不得吞下一字段标签：空来源后跟「日期：…」时捕获组会抓走日期 token
+# 冒充来源值（第三轮复审 P1），故值开头排除字段标签；标签出现次数另数，
+# 防「来源：来源：b」借吞噬隐藏重复字段。
+FIELD = {name: re.compile(
+    name + r"\s*[:：]\s*(?!(?:" + "|".join(FIELD_NAMES) + r")\s*[:：])([^\s〕]+)")
+    for name in FIELD_NAMES}
+LABEL = {name: re.compile(name + r"\s*[:：]") for name in FIELD_NAMES}
+STATUS_WHITELIST = {"现行", "暂定", "未决"}
+MAX_CURRENT_AGE_DAYS = 90
+DATE_FORMAT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def check_text(text, source, today=None):
+    violations = []
+    markers = 0
+    today = today or beijing_today()
+    lines = text.splitlines()
+    # 围栏预扫：只有闭合代码块（``` 或 ~~~，同型闭合）内的行豁免；
+    # 未闭合围栏本身违规，其后标记按真实标记查（N4）
+    exempt = set()
+    fence_start, fence_char = None, None
+    for lineno, line in enumerate(lines, 1):
+        stripped = line.strip()
+        for ch in ("`", "~"):
+            if stripped.startswith(ch * 3):
+                if fence_start is None:
+                    fence_start, fence_char = lineno, ch
+                elif fence_char == ch:
+                    exempt.update(range(fence_start, lineno + 1))
+                    fence_start, fence_char = None, None
+                break
+    if fence_start is not None:
+        violations.append(
+            f"{source}:{fence_start} 代码块未闭合，其后标记按真实标记查")
+    for lineno, line in enumerate(lines, 1):
+        if lineno in exempt:
+            continue
+        line = re.sub(r"`[^`]*`", "", line)  # 行内代码段是示例，不查
+        starts = len(MARKER_START.findall(line))
+        closed = len(MARKER.findall(line))
+        if starts > closed:
+            violations.append(
+                f"{source}:{lineno} 〔副本 标记未在同一行闭合"
+                f"（起头 {starts} 个，闭合 {closed} 个）")
+        for m in MARKER.finditer(line):
+            markers += 1
+            body = m.group(1)
+            fields = {}
+            for name, pattern in FIELD.items():
+                hits = pattern.findall(body)
+                labels = len(LABEL[name].findall(body))
+                if labels == 0:
+                    violations.append(
+                        f"{source}:{lineno} 副本标记缺「{name}」字段")
+                elif labels > 1:
+                    violations.append(
+                        f"{source}:{lineno} 副本标记「{name}」字段重复"
+                        f"（{labels} 次）")
+                    if hits:
+                        fields[name] = hits[0]
+                elif not hits:
+                    violations.append(
+                        f"{source}:{lineno} 副本标记「{name}」字段为空")
+                elif len(hits) > 1:
+                    violations.append(
+                        f"{source}:{lineno} 副本标记「{name}」字段重复"
+                        f"（{len(hits)} 次）")
+                    fields[name] = hits[0]
+                else:
+                    fields[name] = hits[0]
+            if "来源" in fields and not re.search(
+                    r"[^\u200b\u200c\u200d\ufeff\s]", fields["来源"]):
+                violations.append(
+                    f"{source}:{lineno} 副本来源无可见内容（零宽填充）")
+            parsed = None
+            if "日期" in fields:
+                if not DATE_FORMAT.match(fields["日期"]):
+                    violations.append(
+                        f"{source}:{lineno} 副本日期格式须 YYYY-MM-DD："
+                        f"{fields['日期']}")
+                else:
+                    try:
+                        parsed = date.fromisoformat(fields["日期"])
+                    except ValueError:
+                        violations.append(
+                            f"{source}:{lineno} 副本日期不是合法日期："
+                            f"{fields['日期']}")
+            if parsed is not None and parsed > today:
+                violations.append(
+                    f"{source}:{lineno} 副本日期在未来：{fields['日期']}"
+                    f"（今天 {today.isoformat()}）")
+            status = fields.get("状态")
+            if status is not None and status not in STATUS_WHITELIST:
+                violations.append(
+                    f"{source}:{lineno} 副本状态「{status}」不在白名单"
+                    "（现行/暂定/未决），过期副本应降未决或删除")
+            if (status == "现行" and parsed is not None
+                    and (today - parsed).days > MAX_CURRENT_AGE_DAYS):
+                violations.append(
+                    f"{source}:{lineno} 副本状态现行但日期距今 "
+                    f"{(today - parsed).days} 天 > {MAX_CURRENT_AGE_DAYS} 天，"
+                    "须复核后更新日期或降级")
+    return violations, markers
+
+
+def run(paths):
+    all_violations, total_markers = [], 0
+    for p in paths:
+        path = Path(p).expanduser()
+        if not path.is_file():
+            print(f"copy-state-gate: {p} 不存在或不是文件", file=sys.stderr)
+            return 2
+        violations, markers = check_text(
+            path.read_text(encoding="utf-8"), str(path))
+        all_violations.extend(violations)
+        total_markers += markers
+    for v in all_violations:
+        print(v)
+    print(f"copy-state-gate: files={len(paths)} markers={total_markers} "
+          f"violations={len(all_violations)}"
+          "（只查已标记副本，未标记抄录查不出）")
+    return 1 if all_violations else 0
+
+
+def self_test():
+    from datetime import timedelta
+    today = beijing_today()
+    d = lambda delta: (today + timedelta(days=delta)).isoformat()
+    cases = [
+        ("完整标记", f"人数 17 〔副本 来源：example-swarm README 日期：{d(0)} 状态：现行〕", 0),
+        ("无标记文本", "普通一行，没有副本。", 0),
+        ("代码段示例不查", "格式 `〔副本 来源：… 日期：… 状态：…〕`", 0),
+        ("缺状态", f"x 〔副本 来源：a 日期：{d(0)}〕", 1),
+        ("缺来源", f"x 〔副本 日期：{d(0)} 状态：现行〕", 1),
+        ("日期非法", "x 〔副本 来源：a 日期：2026-13-40 状态：现行〕", 1),
+        ("状态过期", f"x 〔副本 来源：a 日期：{d(-10)} 状态：过期〕", 1),
+        ("标记未闭合", f"x 〔副本 来源：a 日期：{d(0)} 状态：现行", 1),
+        # B6
+        ("状态过期了不在白名单", f"x 〔副本 来源：a 日期：{d(0)} 状态：过期了〕", 1),
+        ("状态作废不在白名单", f"x 〔副本 来源：a 日期：{d(0)} 状态：作废〕", 1),
+        ("同标记重复字段",
+         f"x 〔副本 来源：a 来源：b 日期：{d(0)} 状态：现行〕", 1),
+        ("〔 后空格容忍", f"x 〔 副本 来源：a 日期：{d(0)} 状态：暂定〕", 0),
+        ("日期在未来", f"x 〔副本 来源：a 日期：{d(1)} 状态：暂定〕", 1),
+        ("现行超 90 天", f"x 〔副本 来源：a 日期：{d(-91)} 状态：现行〕", 1),
+        ("暂定超 90 天不拦年龄", f"x 〔副本 来源：a 日期：{d(-91)} 状态：暂定〕", 0),
+        ("围栏代码块示例豁免",
+         "```text\nx 〔副本 来源：a 日期：2020-01-01 状态：过期〕\n```", 0),
+        ("日期无连字符违规", "x 〔副本 来源：a 日期：20261224 状态：现行〕", 1),
+        # N4: 同行未闭合标记 / 未闭合围栏吞噬
+        ("好标记后跟未闭合标记",
+         f"x 〔副本 来源：a 日期：{d(0)} 状态：现行〕"
+         " 〔副本 来源：b 日期：2020-01-01 状态：过期", 1),
+        ("未闭合围栏后过期标记照查",
+         "```text\nx 〔副本 来源：a 日期：2020-01-01 状态：过期〕", 1),
+        ("未闭合围栏本身违规", "```text\n普通文本", 1),
+        # 便宜项: ~~~ 围栏豁免 / 来源零宽
+        ("~~~ 围栏示例豁免",
+         "~~~text\nx 〔副本 来源：a 日期：2020-01-01 状态：过期〕\n~~~", 0),
+        ("来源零宽填充",
+         "x 〔副本 来源：​‌ 日期：" + d(0) + " 状态：现行〕", 1),
+        # P1: 空字段被下一字段标签吞噬
+        ("空来源在首位被日期吞噬",
+         f"x 〔副本 来源： 日期：{d(0)} 状态：现行〕", 1),
+        ("空来源无空格直连日期",
+         f"x 〔副本 来源：日期：{d(0)} 状态：现行〕", 1),
+        ("空来源在中位被状态吞噬",
+         f"x 〔副本 日期：{d(0)} 来源： 状态：现行〕", 1),
+        ("重复来源借吞噬隐藏",
+         f"x 〔副本 来源：来源：b 日期：{d(0)} 状态：现行〕", 1),
+        ("空日期被状态吞噬",
+         "x 〔副本 来源：a 日期： 状态：现行〕", 1),
+        ("空状态在末位",
+         f"x 〔副本 来源：a 日期：{d(0)} 状态：〕", 1),
+    ]
+    fails = 0
+    with tempfile.TemporaryDirectory() as td:
+        for name, text, want in cases:
+            p = Path(td) / "t.md"
+            p.write_text(text + "\n", encoding="utf-8")
+            code = run([str(p)])
+            ok = code == want
+            fails += 0 if ok else 1
+            print(f"{'PASS' if ok else 'FAIL'} {name}: want exit {want}, got {code}")
+    print(f"self-test {len(cases) - fails}/{len(cases)} pass")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args == ["--self-test"]:
+        sys.exit(self_test())
+    if any(a.startswith("-") for a in args):
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(run(args or DEFAULT_FILES))
