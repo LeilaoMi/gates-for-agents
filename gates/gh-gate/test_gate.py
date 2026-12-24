@@ -131,7 +131,8 @@ def evidence_body(reviewer="MemberA", verdict="PASS", head=HEAD,
                   inner=None, link=True, relay=False):
     """完整合并证据：成员头 + head + 黑板评论链接 + 原话块（哈希真算）。"""
     if inner is None:
-        inner = "裁决：%s\n绑定 head %s\n独立审查结论原文。" % (verdict, head)
+        inner = ("裁决：%s\n绑定 head %s\n审查 exampleowner/example-public#7\n"
+                 "独立审查结论原文。" % (verdict, head))
     head_line = ("代贴原话｜成员：%s" % reviewer if relay
                  else "[%s] 独立审查" % reviewer)
     lines = [head_line, "head: " + head]
@@ -291,6 +292,48 @@ class MergeGate(unittest.TestCase):
             m = load_in(d, projects=T1_PROJECTS)
             self.assertIsNone(try_merge(m, merge_fetch(
                 files=("README.md",), comments=[])))
+
+    def test_crossline_conflicting_binding_blocks(self):
+        # 块内跨行他仓绑定（仓名一行、PR 号下一行）不被黑板头
+        # 绑定解锁；单号/见…变体同拦
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": "member-a-login"})
+            for tail in ("other/unrelated\nPR #99",
+                         "other/unrelated\n单号 99",
+                         "见 other/unrelated\nPR #99"):
+                inner = "head %s\n裁决：PASS\n%s" % (HEAD, tail)
+                self.assertTrue(m._conflicting_binding(
+                    inner, "exampleowner/example-public", 7, BLACKBOARD),
+                    tail)
+                body = evidence_body(inner=inner)
+                board = ("[MemberA]\nexampleowner/example-public#7\n"
+                         + original_block(inner))
+                comments = [{"user": {"login": "example-agent"},
+                             "body": body,
+                             "created_at": "2026-12-24T00:00:00Z"}]
+                blocked = try_merge(m, merge_fetch(
+                    comments=comments, blackboard_body=board))
+                self.assertIsNotNone(blocked, tail)
+            # 同仓跨行绑定放行
+            inner = ("head %s\n裁决：PASS\nexampleowner/example-public\n"
+                     "PR #7" % HEAD)
+            body = evidence_body(inner=inner)
+            comments = [{"user": {"login": "example-agent"}, "body": body,
+                         "created_at": "2026-12-24T00:00:00Z"}]
+            self.assertIsNone(try_merge(m, merge_fetch(
+                comments=comments, blackboard_body=body)))
+            # 只提他仓名不带号不误伤：黑板头绑定解锁
+            inner = "head %s\n裁决：PASS\n参考 other/unrelated 的做法" % HEAD
+            self.assertFalse(m._conflicting_binding(
+                inner, "exampleowner/example-public", 7, BLACKBOARD))
+            body = evidence_body(inner=inner)
+            board = ("[MemberA]\nexampleowner/example-public#7\n"
+                     + original_block(inner))
+            comments = [{"user": {"login": "example-agent"}, "body": body,
+                         "created_at": "2026-12-24T00:00:00Z"}]
+            self.assertIsNone(try_merge(m, merge_fetch(
+                comments=comments, blackboard_body=board)))
 
 
 class CloseGate(unittest.TestCase):
