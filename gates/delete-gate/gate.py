@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """删除门（the owner 2026-12-24 定）：删文件前必须有备份或回收站证明，无证明拦截。
 
-证明二选一：① ~/workspace/gates/delete-backups/ 下有同名备份文件；
-② 备份清单 ~/workspace/gates/delete-backups/manifest.txt 含该路径一行。
+证明二选一：① ~/.gates-for-agents/delete-backups/ 下有同名备份文件；
+② 备份清单 ~/.gates-for-agents/delete-backups/manifest.txt 含该路径一行。
 用法：delete-gate.py check <路径>   # 无证明退出 1
       delete-gate.py backup <路径>  # 先备份到 delete-backups 再放行
 """
@@ -10,7 +10,7 @@ import os
 import shutil
 import sys
 
-BACKUP_DIR = os.path.expanduser("~/workspace/gates/delete-backups")
+BACKUP_DIR = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/delete-backups")
 
 
 def _proof_name(path):
