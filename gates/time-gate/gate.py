@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""时间门（the owner 2026-12-24 定）：扫代码/测试里写死的过期日期，防时间炸弹。
+"""时间门：扫代码/测试里写死的过期日期，防时间炸弹。
 
-扫门禁脚本与测试里的日期字面量：20xx-xx-xx 早于今天且不在注释/文档
-「历史/旧错/标本」语境，列为候选。带 # time-gate:allow 的行豁免。
+扫门禁脚本与测试里的日期字面量：到期/截止语义的写死日期早于今天列为候选。
+豁免收窄：只有注释/文档行本身带「历史/旧错/标本」标记才豁免；代码行里
+出现「批准/定）」等词、或行尾注释带历史标记，都不豁免代码部分的日期。
+带 # time-gate:allow 的行豁免（显式登记）。
 用法：time-gate.py [文件...]   # 无参数扫 *gate*.py
 """
 import datetime
@@ -12,7 +14,7 @@ import re
 import sys
 
 DATE_RE = re.compile(r"(20\d\d)[-/]?(\d\d)[-/]?(\d\d)")
-HISTORY = re.compile(r"历史|旧错|标本|the owner 20|定）|批准|案发")
+HISTORY = re.compile(r"历史|旧错|标本|案发")
 
 
 def scan(paths, today=None):
@@ -24,10 +26,13 @@ def scan(paths, today=None):
             continue
         for i, line in enumerate(open(path, encoding="utf-8", errors="ignore"), 1):
             stripped = line.strip()
-            if ("time-gate:allow" in line or HISTORY.search(line)
-                    or stripped.startswith(("#", '"""', "'''"))
-                    or "compatibility_date" in line):
+            is_comment = stripped.startswith(("#", '"""', "'''"))
+            if "time-gate:allow" in line or "compatibility_date" in line:
                 continue
+            if is_comment:
+                continue  # 注释/文档行无可执行日期语义；历史标记只豁免注释行
+            # 代码行只看 # 前代码部分，行尾注释的历史/批准字样不豁免
+            line = line.split("#", 1)[0]
             if not re.search(r"(END|EXPIR|DEADLINE|UNTIL|CUTOFF|LIMIT|VALID|截止|到期|期限)\w*\s*=|>=?\s*[\"']20|<=?\s*[\"']20",
                              line, re.I):
                 continue  # 只查到期/截止语义的写死日期，普通日期字面量不查
@@ -42,6 +47,9 @@ def scan(paths, today=None):
 
 
 def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
     paths = sys.argv[1:] or sorted(
         glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","*","gate.py")))
     problems = scan(paths)
