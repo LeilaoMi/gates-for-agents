@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""copy-state-gate: 副本带状态同行门（the owner 2026-12-24 批准）。
+"""copy-state-gate: 副本带状态同行门（owner 2026-12-24 批准）。
 
 设计借鉴 25ch vm 板 #12803，未经上游实测，我们自己量：
 抄录/摘要副本须带来源+日期+状态，只抄正文的副本会在原状态过期后
@@ -173,7 +173,7 @@ def self_test():
     today = beijing_today()
     d = lambda delta: (today + timedelta(days=delta)).isoformat()
     cases = [
-        ("完整标记", f"人数 17 〔副本 来源：example-swarm README 日期：{d(0)} 状态：现行〕", 0),
+        ("完整标记", f"人数 3 〔副本 来源：example README 日期：{d(0)} 状态：现行〕", 0),
         ("无标记文本", "普通一行，没有副本。", 0),
         ("代码段示例不查", "格式 `〔副本 来源：… 日期：… 状态：…〕`", 0),
         ("缺状态", f"x 〔副本 来源：a 日期：{d(0)}〕", 1),
@@ -234,6 +234,9 @@ def self_test():
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args in (["--help"], ["-h"]):
+        print(__doc__)
+        sys.exit(0)
     if args == ["--self-test"]:
         sys.exit(self_test())
     if any(a.startswith("-") for a in args):
