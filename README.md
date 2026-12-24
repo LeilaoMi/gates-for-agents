@@ -60,7 +60,7 @@ exit=1
 | `GATES_CONFIG` | 仓库根 `config.json` | `config.py` 读取的配置文件路径 |
 | `GATES_REGISTRY` | `config.json` 的 `registry_file` | 成员/项目注册表路径，gh-gate、swarm-dispatch-gate、gate-escape-audit 读 |
 | `SWARM_BRIEF_CHECK` | `config.json` 的 `brief_check_file` | 简报检查器路径，建议指向本仓 `tools/swarm-brief-check.py` |
-| `GH_WRAPPER` | `gh` | gate-escape-audit 调用的 GitHub 读包装器（须支持 `GET <path>` 并输出 JSON）；示例实现见 `tools/gh-wrapper.example.py`，凭据通道自备 |
+| `GH_WRAPPER` | `gh` | gate-escape-audit 调用的 GitHub 读包装器脚本路径（只填路径、审计自己用 Python 调用；须支持 `GET <path>` 并输出 JSON）；示例实现见 `tools/gh-wrapper.example.py`，凭据通道自备 |
 | `GH_ALLOW_BARE_REF` | 未设 | 设为 `1` 时裸引用门放行，仅供逐字代贴原话的工具使用 |
 | `GH_GATE_BYPASS_REASON` | 未设 | gh-gate 绕过理由；带理由才放行并写审计日志，无理由不绕 |
 | `GATE_RULE_LEDGER` | `rule-ledger.md`（当前目录） | rule-ledger-gate 的默认台账路径 |
