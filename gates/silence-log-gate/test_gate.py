@@ -1,19 +1,67 @@
-import importlib.util, json, os, subprocess, sys, tempfile, unittest
-HERE=os.path.dirname(os.path.abspath(__file__))
-def load(name):
-    spec=importlib.util.spec_from_file_location(name.replace("-","_"), os.path.join(HERE,"gate.py"))
-    m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-def run(script, *args, stdin=None):
-    return subprocess.run([sys.executable, os.path.join(HERE,"gate.py"), *args],
-                          input=stdin, capture_output=True, text=True)
+"""silence-log-gate 对抗测试：true-empty 带探针放行，fetch-failed 洗成
+quiet、无探针、词表外 result、空输入拦截。"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GOOD = {"result": "quiet", "reason": "true-empty", "count": 0,
+        "probe": {"known_item": "known-item-1", "result": "found"}}
+
+
+def load():
+    spec = importlib.util.spec_from_file_location(
+        "silence_gate", os.path.join(HERE, "gate.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
 
 class T(unittest.TestCase):
-    def test_selftest(self):
-        self.assertEqual(run("silence-log-gate.py","--self-test").returncode,0)
+    def test_check_lines(self):
+        m = load()
+        violations, counts = m.check_lines([json.dumps(GOOD)], "t")
+        self.assertEqual(violations, [])
+        self.assertEqual(counts["quiet"], 1)
+        # 取数失败记 quiet 是洗白，拦截
+        bad = dict(GOOD, reason="fetch-failed")
+        violations, _ = m.check_lines([json.dumps(bad)], "t")
+        self.assertTrue(any("取数失败" in v for v in violations))
+        # true-empty 无探针拦截
+        bad = {"result": "quiet", "reason": "true-empty", "count": 0}
+        violations, _ = m.check_lines([json.dumps(bad)], "t")
+        self.assertTrue(any("探针" in v for v in violations))
+        # 词表外 result 拦截并记 bad
+        violations, counts = m.check_lines(
+            [json.dumps({"result": "ok"})], "t")
+        self.assertTrue(violations)
+        self.assertEqual(counts["bad"], 1)
+        # non-quiet 放行；空输入拦截
+        violations, counts = m.check_lines(
+            [json.dumps({"result": "error"})], "t")
+        self.assertEqual(violations, [])
+        self.assertEqual(counts["non_quiet"], 1)
+        violations, _ = m.check_lines([], "t")
+        self.assertTrue(any("空输入" in v for v in violations))
 
-class T2(unittest.TestCase):
-    def test_cli_responds(self):
-        r=run("silence-log-gate.py","--help")
-        self.assertIn(r.returncode,(0,1,2))
-        self.assertTrue((r.stdout+r.stderr).strip())
-if __name__=="__main__": unittest.main()
+    def test_cli(self):
+        gate = os.path.join(HERE, "gate.py")
+        r = subprocess.run([sys.executable, gate],
+                           input=json.dumps(GOOD) + "\n",
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("violations=0", r.stdout)
+        r = subprocess.run(
+            [sys.executable, gate],
+            input=json.dumps({"result": "quiet",
+                              "reason": "fetch-failed"}) + "\n",
+            capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("violations=1", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
