@@ -12,7 +12,9 @@
   的 UTF-8 字节 sha256；原文末尾多一个换行的算法门也认，示例按不带尾换行算。
 - 成员头在正文前三行内，二选一：自贴头 `[成员名]`，或代贴头
   `代贴原话｜成员：成员名`。成员名须在 config 的 `members` 名单内。
-- 合并证据还须在正文里写明绑定的完整 head，并附黑板评论链接
+- 合并证据还须在原话块内写明绑定的完整 head 与当前仓全称+PR 号
+  （如 `审查 exampleowner/example-public#7`，跨行「仓名换行 PR #号」
+  也认；或黑板评论头绑定且块内无他仓冲突），并附黑板评论链接
   （`https://github.com/<黑板仓>/issues/<号>#issuecomment-<评论号>`），
   门会取回黑板评论核对同一哈希的原话块。
 - 原文逐字不改：改一字哈希就对不上。调度者的判断另条发布、排在原话之后，
@@ -23,9 +25,10 @@
 [MemberA] 独立审查
 head: 0123456789abcdef0123456789abcdef01234567
 黑板原话：https://github.com/exampleowner/example-swarm/issues/1#issuecomment-42
-<!-- original-begin sha256=d1e287ee0874f7315f0bb862e14180a9ce5497d45d32921f91793320ce0cb4da -->
+<!-- original-begin sha256=e38d9668c3c1e9fcc3cc2753fe8721684402357c161d657487ab1f0068765e79 -->
 裁决：PASS+NOTES
 绑定 head 0123456789abcdef0123456789abcdef01234567
+审查 exampleowner/example-public#7
 独立审查结论原文示例：逐项核过，阻塞项无，备注一条。
 <!-- original-end -->
 
@@ -34,9 +37,10 @@ head: 0123456789abcdef0123456789abcdef01234567
 代贴原话｜成员：MemberB
 head: 0123456789abcdef0123456789abcdef01234567
 黑板原话：https://github.com/exampleowner/example-swarm/issues/1#issuecomment-43
-<!-- original-begin sha256=1c50b4dbc604aac3780b9768f54ab731654c55e1e835ae93772f24084aac83cd -->
+<!-- original-begin sha256=1d19f8d88f21de32e5991e71d4e2befe8f272f2fe58a4171fb5836acf9fc6e68 -->
 裁决：FAIL
 绑定 head 0123456789abcdef0123456789abcdef01234567
+审查 exampleowner/example-public#7
 独立审查结论原文示例：发现一处阻塞，修复后重新送审。
 <!-- original-end -->
 
