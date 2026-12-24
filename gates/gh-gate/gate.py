@@ -19,15 +19,15 @@
    checker 接口域名曾暴露在公开产物。
 
 绕过：GH_GATE_BYPASS_REASON="理由" 时放行并追加审计日志
-~/workspace/gate-hardening-20261224/bypass.log（jsonl）。无理由不绕。
+~/.gates-for-agents/bypass.log（jsonl）。无理由不绕。
 """
 import json
 import os
 import re
 import time
 
-REGISTRY = "/home/hatch/workspace/registry/registry.json"
-BYPASS_LOG = "/home/hatch/workspace/gate-hardening-20261224/bypass.log"
+REGISTRY = os.environ.get("GATES_REGISTRY","registry.json")
+BYPASS_LOG = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/bypass.log")
 OWN_AUTHORS = {"example-agent", "ExampleOwner"}
 DOC_SUFFIXES = (".md", ".txt", ".rst")
 
@@ -298,7 +298,7 @@ def check_dispatch_brief(method, path, payload, fetch=None):
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
-            "sbc", "/home/hatch/workspace/bin/swarm-brief-check.py")
+            "sbc", os.environ.get("SWARM_BRIEF_CHECK","swarm-brief-check.py"))
         sbc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sbc)
         missing = sbc.check(body)
