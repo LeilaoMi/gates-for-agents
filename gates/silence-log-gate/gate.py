@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""silence-log-gate: watcher 日志静默三分类门（the owner 2026-12-24 批准）。
+"""silence-log-gate: watcher 日志静默三分类门（owner 2026-12-24 批准）。
 
 设计借鉴 25ch vm 板 #12140，未经上游实测，我们自己量：
 报 quiet/empty/no-change 必须分清真空 / 取数失败 / 无对象。
@@ -211,6 +211,9 @@ def self_test():
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args in (["--help"], ["-h"]):
+        print(__doc__)
+        sys.exit(0)
     if args == ["--self-test"]:
         sys.exit(self_test())
     if any(a.startswith("-") for a in args):
