@@ -1,20 +1,78 @@
-import importlib.util, json, os, subprocess, sys, tempfile, unittest
-HERE=os.path.dirname(os.path.abspath(__file__))
-def load(name):
-    spec=importlib.util.spec_from_file_location(name.replace("-","_"), os.path.join(HERE,"gate.py"))
-    m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
-def run(script, *args, stdin=None):
-    return subprocess.run([sys.executable, os.path.join(HERE,"gate.py"), *args],
-                          input=stdin, capture_output=True, text=True)
+"""roster-count-gate 对抗测试（变异存活点）：临时文件写对计数放行、
+写错计数拦截；config 名册分解对不上拦截；缺配置 fail-closed。
+全部临时合成文件，不扫个人常驻文件。"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GOOD_ROSTER = "核心圈 2 名成员\n黑板圈 1 名成员\n正式成员共 3 名\n"
+PENDING = ("pending_total: 2\n- [ ] 到期项甲\n"
+           "## 长期搁置\n- [ ] 搁置项乙\n## 已关闭\n- 已关闭项\n")
+
 
 class T(unittest.TestCase):
-    def test_runs(self):
-        r=run("roster-count-gate.py")
-        self.assertIn("problems=",r.stdout)
+    def run_gate(self, d, roster_text=GOOD_ROSTER, roster_cfg=None,
+                 config="__write__"):
+        roster_file = os.path.join(d, "roster.md")
+        with open(roster_file, "w", encoding="utf-8") as f:
+            f.write(roster_text)
+        memory_file = os.path.join(d, "memory.md")
+        with open(memory_file, "w", encoding="utf-8") as f:
+            f.write("small memory\n")
+        pending_file = os.path.join(d, "pending.md")
+        with open(pending_file, "w", encoding="utf-8") as f:
+            f.write(PENDING)
+        if config == "__write__":
+            config = os.path.join(d, "config.json")
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump({
+                    "roster": roster_cfg or {"core": 2, "blackboard": 1,
+                                             "total": 3},
+                    "memory_byte_cap": 12288,
+                    "memory_file": memory_file,
+                    "memory_files": [roster_file],
+                    "pending_decisions_file": pending_file,
+                }, f)
+        env = dict(os.environ, GATES_CONFIG=config)
+        return subprocess.run([sys.executable, os.path.join(HERE, "gate.py")],
+                              capture_output=True, text=True, env=env)
 
-class T2(unittest.TestCase):
-    def test_cli_responds(self):
-        r=run("roster-count-gate.py","--help")
-        self.assertIn(r.returncode,(0,1,2))
-        self.assertTrue((r.stdout+r.stderr).strip())
-if __name__=="__main__": unittest.main()
+    def test_counts_match_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_gate(d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("problems=0", r.stdout)
+            self.assertIn("members_expected=3", r.stdout)
+
+    def test_wrong_count_blocks(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 总数写错：99 ≠ 3 拦截
+            r = self.run_gate(d, "核心圈 2 名成员\n黑板圈 1 名成员\n"
+                                 "正式成员共 99 名\n")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("成员数 99 ≠ 3", r.stdout)
+            # 核心圈写错：5 ≠ 2 拦截
+            r = self.run_gate(d, "核心圈 5 名成员\n黑板圈 1 名成员\n"
+                                 "正式成员共 3 名\n")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("成员数 5 ≠ 2", r.stdout)
+
+    def test_config_decomposition_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            # config 里 core+blackboard ≠ total 拦截
+            r = self.run_gate(d, roster_cfg={"core": 2, "blackboard": 2,
+                                             "total": 3})
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("roster 配置对不上", r.stdout)
+            # 缺配置 fail-closed，不按空期望放行
+            r = self.run_gate(d, config=os.path.join(d, "no-config.json"))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("拦截", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
