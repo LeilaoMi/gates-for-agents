@@ -1,27 +1,31 @@
 # gh-gate
 
-GitHub 写入硬门（gh-agent.py / gh-pat.py 共用，the owner 2026-12-24 批准接线）。
+层级：通用核心（合并/关单/派活三项属多 agent 协作）。实现：`gates/gh-gate/gate.py`；对抗测试：`gates/gh-gate/test_gate.py`。状态目录统一 `~/.gates-for-agents`（可用 `GATES_HOME` 改）。
 
-三道门，fail-closed，绕过必须带理由并写审计日志：
-1. 裸引用门：写请求 body 含裸 #编号拦下（example-swarm#117 误链旧错）。
-   例外 GH_ALLOW_BARE_REF=1 仅供代贴原话工具（原话逐字不改）。
-2. 合并门：PUT /pulls/N/merge 前取 PR/文件/评论实物判定——
-   T1/T2 代码/CI 改动必须有独立 PASS 绑定当前 head（证据在 PR 评论/审查里；
-   作者自验、CI 绿、CodeRabbit 评论不算），未注册仓先分类再合。
-   旧错标本：preferred-sub-generator#43 自写自审。
-3. 黑板关单门：PATCH example-swarm issue state=closed 前查结论原话在单上，
-   只有摘要不许关。旧错标本：example-swarm#117。
-4. 派活简报门（2026-12-24 the owner 批准接入口）：POST example-swarm issue 且
-   labels 含 swarm 与任一 agent:<成员> 时，body 须过 swarm-brief-check
-   全部必填字段（含结论贴回路径二选一）；不过不许开单，派活不成立。
-   旧错标本：example-swarm#117 简报没写贴回路径，Pally 结论未上黑板。
-5. 公开面扫描门（2026-12-24 the owner 定）：公开仓写请求的 title/body/文件内容
-   命中自家接口域名或 token 形态直接拦；私有仓豁免。旧错标本：
-   checker 接口域名曾暴露在公开产物。
+## 防什么
 
-绕过：GH_GATE_BYPASS_REASON="理由" 时放行并追加审计日志
-~/workspace/gate-hardening-20261224/bypass.log（jsonl）。无理由不绕。
+GitHub 写入口的五类旧错：①裸引用——写请求 body 含裸 `#编号` 会链到当前仓同号 issue/PR，跨仓引用须写全 `owner/repo#号`；②合并——生产/工具仓（T1/T2）代码或 CI 改动无独立 PASS 绑定当前 head 就合并（作者自验、CI 绿、自动审查机器人评论不算，证据须含可核哈希的原话块与黑板评论链接，门自己取回核对），未注册仓先分类再合；③黑板关单——结论原话不在单上就关单，只有摘要不许关；④派活简报——黑板开单带派活标签时 body 须过简报必填字段检查，不过不开单；⑤公开面扫描——公开仓写内容命中自有接口域名或 token 形态直接拦，私有仓豁免域名项。另：Issue Import 与 GraphQL 写端点绕过上述判定，默认不放行。
 
-## 配置
+## 触发
 
-个性化参数（自有域名、名册、仓名、阈值）见仓库根 `config.example.json`，复制为 `config.json` 后填自己的值；不要把个人值写回本仓。
+焊在 GitHub 写包装器入口，每次写请求发送前调用 `gate_write(method, path, payload, fetch)`；`fetch` 是只读 GET 通道，门靠它取 PR/评论实物判定。包装器骨架见 `adopt/cli-agents.md`。
+
+## 输入示例
+
+```python
+blocked = gate_write("PUT", "/repos/example/repo/pulls/1/merge",
+                     '{"merge_method":"squash"}', fetch)
+# blocked 为 None 放行；为字符串是拦截理由，包装器应退出非 0 且不发送
+```
+
+## 退出码
+
+库函数无退出码：返回 `None` 放行、返回字符串拦截。包装器须把拦截转成非 0 退出且不发送请求。
+
+## 边界
+
+只管经包装器发出的写请求；直连 API、换账号、网页操作都绕过本门，入口收敛靠 hook 与纪律（见 `adopt/`）。成员名单、私有仓、自有域名、黑板仓名都从 `config.json` 读，示例配置是占位值，不换成自己的值会误拦或漏拦；缺配置 fail-closed 报错。合并证据的核对依赖黑板评论可达，取不到实物时 fail-closed 拦截。
+
+## 配置键
+
+`config.json` 必填键：`own_interface_domains`、`private_repos`、`blackboard_repo`、`own_authors`、`members`；可选键 `known_repos`、`registry_file`、`brief_check_file`。`GATES_REGISTRY`（注册表，读 `projects[].repo/tier`，缺省用配置 `registry_file`）；`GATES_HOME`（绕过审计日志 `$GATES_HOME/bypass.log`）；`SWARM_BRIEF_CHECK`（简报检查器路径，缺省用配置 `brief_check_file`，建议指向本仓 `tools/swarm-brief-check.py`）；`GH_ALLOW_BARE_REF=1` 仅供逐字代贴原话工具放行裸引用且必须写审计日志；`GH_GATE_BYPASS_REASON` 带理由绕过并记审计，无理由不绕、审计日志写不进去不许绕。
