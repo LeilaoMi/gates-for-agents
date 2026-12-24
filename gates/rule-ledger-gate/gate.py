@@ -57,14 +57,25 @@ def owner_word():
         mod = importlib.util.module_from_spec(spec)
         sys.modules["config"] = mod
         spec.loader.exec_module(mod)
-    if not os.path.isfile(mod.config_path()):
-        return "owner"
-    return str(mod.load().get("owner_word") or "owner")
+    return str(mod.load(required=["owner_word"])["owner_word"])
 
 
-OW = owner_word()
-OWNER_WORD = re.compile(
-    r"(?<![A-Za-z非不是没未])" + re.escape(OW) + r"(?![A-Za-z])")
+_OW_CACHE = {}
+
+
+def _ow():
+    if "ow" not in _OW_CACHE:
+        _OW_CACHE["ow"] = owner_word()
+    return _OW_CACHE["ow"]
+
+
+class _OwnerWord:
+    def search(self, text):
+        return re.search(r"(?<![A-Za-z非不是没未])" + re.escape(_ow()) + r"(?![A-Za-z])", text)
+
+
+OW = _OwnerWord()
+OWNER_WORD = OW
 QUOTED = re.compile(r"「([^」]*)」|“([^”]*)”|\"([^\"]*)\"")
 DATE_IN_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
 # N1: 豁免字段否定语义。原话引号内不查（原话可含「未」等字），
@@ -166,7 +177,7 @@ def check_text(text, source):
             dates = DATE_IN_TEXT.findall(exemption)
             if not OWNER_WORD.search(exemption):
                 violations.append(
-                    f"{source}:{lineno} 豁免字段须含独立词 {OW}，实得 {exemption!r}")
+                    f"{source}:{lineno} 豁免字段须含独立词 {_ow()}，实得 {exemption!r}")
             # N1: 否定语义不许冒充豁免（引号原话内不查）
             outside_quotes = QUOTED.sub("", exemption)
             neg = NEGATION.search(outside_quotes)
@@ -202,7 +213,7 @@ def check_text(text, source):
                     "条目名无全等（子串不算）")
         else:
             violations.append(
-                f"{source}:{lineno} add 无配对降级也无 {OW} 豁免（加一删一）")
+                f"{source}:{lineno} add 无配对降级也无 {_ow()} 豁免（加一删一）")
     counts = {"add": len(adds), "demote": len(demotes)}
     return violations, counts
 
@@ -318,21 +329,21 @@ def self_test():
     fails = 0
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "ledger.md"
-        p.write_text(GOOD.replace("__OWNER__", OW), encoding="utf-8")
+        p.write_text(GOOD.replace("__OWNER__", _ow()), encoding="utf-8")
         code = run([str(p)])
         ok = code == 0
         fails += 0 if ok else 1
         print(f"{'PASS' if ok else 'FAIL'} 好样本: want exit 0, got {code}")
         for name, text in BAD_CASES:
-            name = name.replace("__OWNER__", OW)
-            p.write_text(text.replace("__OWNER__", OW), encoding="utf-8")
+            name = name.replace("__OWNER__", _ow())
+            p.write_text(text.replace("__OWNER__", _ow()), encoding="utf-8")
             code = run([str(p)])
             ok = code == 1
             fails += 0 if ok else 1
             print(f"{'PASS' if ok else 'FAIL'} {name}: want exit 1, got {code}")
         for name, text in GOOD_CASES:
-            name = name.replace("__OWNER__", OW)
-            p.write_text(text.replace("__OWNER__", OW), encoding="utf-8")
+            name = name.replace("__OWNER__", _ow())
+            p.write_text(text.replace("__OWNER__", _ow()), encoding="utf-8")
             code = run([str(p)])
             ok = code == 0
             fails += 0 if ok else 1
