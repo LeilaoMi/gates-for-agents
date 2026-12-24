@@ -41,42 +41,20 @@ command = "python3 ~/.gates-for-agents/hooks/pretooluse.py"
 
 没有 hook 的 CLI agent，靠「单一写入入口」：所有对外写操作只许经一个包装器脚本，门判定焊在入口里，agent 绕不过去（前提是它没有别的直连通道，见 README 边界章）。
 
-GitHub 写包装器骨架（凭据注入方式按你自己的连接器/令牌管理填，骨架不处理凭据）：
+GitHub 包装器仓内有真实现：`tools/gh-wrapper.example.py`，读 `fetch()` + 写 `send()` 齐全，写前过 `gates/gh-gate/gate.py` 的 `gate_write` 判定，拦截退出 1 且请求不发出；令牌从环境变量 `GH_TOKEN`/`GITHUB_TOKEN` 读、不落盘，写操作无令牌直接报错不发送。
 
-```python
-#!/usr/bin/env python3
-"""gh 写包装器：先过 gh-gate，拦下就退出 1 不发送。"""
-import importlib.util
-import json
-import os
-import sys
+可复制用法：
 
-GATES_REPO = os.environ.get("GATES_REPO", os.path.expanduser("~/gates-for-agents"))
-spec = importlib.util.spec_from_file_location(
-    "gh_gate", os.path.join(GATES_REPO, "gates/gh-gate/gate.py"))
-gh_gate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gh_gate)
-
-def fetch(path):
-    """只读 GET 实物，返回 (状态码, JSON 对象)。用你自己的只读通道实现。"""
-    raise NotImplementedError("接你的 GitHub 只读 GET 通道")
-
-def send(method, path, payload):
-    """真正发送写请求。用你自己的写通道实现。"""
-    raise NotImplementedError("接你的 GitHub 写通道")
-
-if __name__ == "__main__":
-    method, path = sys.argv[1], sys.argv[2]
-    payload = sys.argv[3] if len(sys.argv) > 3 else None
-    blocked = gh_gate.gate_write(method, path, payload, fetch)
-    if blocked:
-        print(blocked)
-        sys.exit(1)
-    print(send(method, path, payload))
+```bash
+export GH_TOKEN=...   # 经你的密钥通道注入，不要写进脚本或仓库
+# 读
+python3 tools/gh-wrapper.example.py GET /repos/example/repo/pulls/1
+# 写（先过 gh-gate：裸引用/公开面/派活简报/合并/关单五道门）
+python3 tools/gh-wrapper.example.py POST /repos/example/repo/issues '{"title":"x","body":"y"}'
+python3 tools/gh-wrapper.example.py PUT /repos/example/repo/pulls/1/merge '{"merge_method":"squash"}'
 ```
 
-用法：`python3 gh-write.py PUT /repos/example/repo/pulls/1/merge '{"merge_method":"squash"}'`。
-`gate_write` 返回 `None` 放行、返回字符串为拦截理由；绕过走 `GH_GATE_BYPASS_REASON` 并记审计（见 gh-gate SPEC）。
+退出码：0 成功（stdout 为响应 JSON）；1 门拦截或请求失败；2 用法错误。`gate_write` 返回 `None` 放行、返回字符串为拦截理由；绕过走 `GH_GATE_BYPASS_REASON` 并记审计（见 gh-gate SPEC）。凭据通道不同时改包装器 `fetch_token()` 一处，契约不变。对抗测试在 `tools/test_gh_wrapper.py`（写被拦不发送、放行才发送、读通道）。
 
 ## 其余门的接法
 
