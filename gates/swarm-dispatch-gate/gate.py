@@ -33,7 +33,13 @@ def _load_gate_config(required=()):
 
 def _load_brief_checker(cfg):
     checker = os.environ.get("SWARM_BRIEF_CHECK") or \
-        cfg.get("brief_check_file") or "swarm-brief-check.py"
+        cfg.get("brief_check_file") or "tools/swarm-brief-check.py"
+    if not os.path.isabs(checker):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))))
+        checker = os.path.join(root, checker)
+    if not os.path.isfile(checker):
+        raise SystemExit(f"swarm-dispatch-gate 拦截：简报检查器不存在 {checker}")
     spec = importlib.util.spec_from_file_location("sbc", checker)
     if spec is None or spec.loader is None:
         raise SystemExit(f"swarm-dispatch-gate 拦截：简报检查器不存在 {checker}")
@@ -62,7 +68,10 @@ def main(argv=None):
         return 2
     problems = list(sbc.check(text))
     registry = os.environ.get("GATES_REGISTRY") or \
-        cfg.get("registry_file") or "registry.json"
+        cfg.get("registry_file") or "tools/registry.example.json"
+    if not os.path.isabs(registry):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        registry = os.path.join(root, registry)
     try:
         with open(registry, encoding="utf-8") as f:
             reg = json.load(f)
