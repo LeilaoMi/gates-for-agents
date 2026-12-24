@@ -81,14 +81,24 @@ def check(cfg, at):
     if not os.path.isfile(memory):
         errs.append("memory_file 不存在或非普通文件")
     try:
-        size = os.path.getsize(memory)
+        size = os.path.getsize(memory) if os.path.isfile(memory) else 0
         if size > cap:
             errs.append(f"memory_file {size} 字节超上限 {cap}")
-    except OSError as e:
+    except (OSError, ValueError) as e:
         errs.append(f"memory_file 读不了（{e}）")
-    try:
-        with open(pending, encoding="utf-8") as f:
-            text = f.read()
+    text = None
+    if not os.path.isfile(pending):
+        errs.append("pending_decisions_file 不存在或非普通文件")
+    else:
+        try:
+            with open(pending, encoding="utf-8-sig") as f:
+                text = f.read(1_000_001)
+            if len(text) > 1_000_000:
+                errs.append("pending_decisions_file 过大（>1MB）")
+                text = None
+        except (OSError, ValueError) as e:
+            errs.append(f"pending_decisions_file 读不了（{e}）")
+    if text is not None:
         field_lines = re.findall(r"^last_reconciled:.*$", text, re.M)
         hits = re.findall(r"^last_reconciled:[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*$",
                           text, re.M)
@@ -109,15 +119,17 @@ def check(cfg, at):
                     errs.append(
                         f"last_reconciled {hits[0]} 距今 {delta} 天，"
                         f"超上限 {cfg['memory_reconcile_max_age_days']} 天")
-    except OSError as e:
-        errs.append(f"pending_decisions_file 读不了（{e}）")
+    if not os.path.isfile(livestate):
+        errs.append("live_state_file 不存在或非普通文件")
     max_age_h = cfg["memory_mtime_max_age_hours"]
     for label, path in (("memory_file", memory), ("live_state_file", livestate)):
         try:
             age_h = (at.timestamp() - os.path.getmtime(path)) / 3600
-            if age_h > max_age_h:
+            if age_h < -1 / 3600:
+                errs.append(f"{label} mtime 在未来（{-age_h:.1f} 小时后）")
+            elif age_h > max_age_h:
                 errs.append(f"{label} 已 {age_h:.0f} 小时未更新（上限 {max_age_h}）")
-        except OSError as e:
+        except (OSError, ValueError) as e:
             errs.append(f"{label} 读不了（{e}）")
     diary = os.path.join(diary_dir, at.strftime("%Y-%m-%d") + ".md")
     if not os.path.isfile(diary):
@@ -180,6 +192,17 @@ def self_test():
         if not check(cfg, at):
             bad.append("live-state 陈旧应拦")
         os.utime(liv, (at.timestamp(), at.timestamp()))
+        future = at.timestamp() + 86400
+        os.utime(mem, (future, future))
+        if not check(cfg, at):
+            bad.append("未来 mtime 应拦")
+        os.utime(mem, (at.timestamp(), at.timestamp()))
+        with open(pen, "wb") as f:
+            f.write(b"\xef\xbb\xbflast_reconciled: 2026-12-24\n")
+        with open(os.path.join(td, "2026-12-24.md"), "w") as f:
+            f.write("diary\n")
+        if check(cfg, at) != []:
+            bad.append("BOM 注册表应过")
         os.remove(os.path.join(td, "2026-12-24.md"))
         if not check(cfg, at):
             bad.append("无今日日记应拦")
@@ -195,7 +218,8 @@ def _validate_cfg(cfg):
     """类型/范围校验：配置值类型不对按配置错误拦截，不抛 traceback。"""
     for key in ("memory_file", "pending_decisions_file",
                 "live_state_file", "diary_dir"):
-        if not isinstance(cfg.get(key), str) or not cfg[key]:
+        if (not isinstance(cfg.get(key), str) or not cfg[key]
+                or "\x00" in cfg[key]):
             raise SystemExit(
                 f"memory-freshness-gate 拦截：配置 {key} 须是非空字符串")
     for key in ("memory_byte_cap", "memory_reconcile_max_age_days",
@@ -205,6 +229,10 @@ def _validate_cfg(cfg):
                 or (isinstance(v, float) and not math.isfinite(v)) or v < 0):
             raise SystemExit(
                 f"memory-freshness-gate 拦截：配置 {key} 须是非负数")
+    if "timezone" in cfg and (not isinstance(cfg["timezone"], str)
+                              or not cfg["timezone"]):
+        raise SystemExit(
+            "memory-freshness-gate 拦截：配置 timezone 须是非空字符串")
 
 
 def main_real():
