@@ -54,17 +54,18 @@ def check(text: str) -> list[str]:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print("用法: swarm-brief-check.py <简报文件>")
+        print("用法: swarm-brief-check.py <简报文件>（工作目录内的相对路径）")
         sys.exit(2)
     # 路径穿越防护：只接受工作目录内的相对路径，拒绝绝对路径与 ..
     rel = sys.argv[1]
     parts = rel.replace("\\", "/").split("/")
-    if os.path.isabs(rel) or ".." in parts:
+    if "\x00" in rel or os.path.isabs(rel) or ".." in parts:
         print("简报路径只接受工作目录内的相对路径")
         sys.exit(2)
     base = os.path.realpath(os.getcwd())
     brief = os.path.realpath(os.path.join(base, *parts))
-    if not brief.startswith(base + os.sep) or not os.path.isfile(brief):
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    if not brief.startswith(prefix) or not os.path.isfile(brief):
         print("简报文件不存在或不是普通文件")
         sys.exit(2)
     with open(brief, encoding="utf-8") as f:
