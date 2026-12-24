@@ -18,7 +18,8 @@ PUBLIC = "/repos/exampleowner/example-public/issues"
 PRIVATE = "/repos/exampleowner/example-private/issues"
 
 
-def write_config(d, member_logins="__omit__", projects=None):
+def write_config(d, member_logins="__omit__", projects=None,
+                 authorized_posters="__omit__"):
     registry = os.path.join(d, "registry.json")
     with open(registry, "w", encoding="utf-8") as f:
         json.dump({"projects": projects or [], "members": []}, f)
@@ -35,6 +36,8 @@ def write_config(d, member_logins="__omit__", projects=None):
     }
     if member_logins != "__omit__":
         cfg["member_logins"] = member_logins
+    if authorized_posters != "__omit__":
+        cfg["authorized_posters"] = authorized_posters
     config = os.path.join(d, "config.json")
     with open(config, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
@@ -298,19 +301,24 @@ class CloseGate(unittest.TestCase):
     def test_blackboard_close_needs_original_block(self):
         with tempfile.TemporaryDirectory() as d:
             m = load_in(d)
-            good = lambda p: (200, [{"body": evidence_body()}])
+            good = lambda p: (200, [{"user": {"login": "example-agent"},
+                                        "body": evidence_body()}])
             self.assertIsNone(self.close(m, BLACKBOARD, good))
             # 只有摘要、只有 sha256 字样不许关
             for body in ("结论摘要：已通过。",
                          "sha256=" + "a" * 64 + " 原话哈希在此"):
                 blocked = self.close(
-                    m, BLACKBOARD, lambda p, b=body: (200, [{"body": b}]))
+                    m, BLACKBOARD,
+                    lambda p, b=body: (200, [{"user": {"login": "example-agent"},
+                                              "body": b}]))
                 self.assertIsNotNone(blocked, body)
                 self.assertIn("原话", blocked)
             # 原话块被改过（哈希重算对不上）不许关
             tampered = evidence_body().replace("独立审查结论原文", "改过的")
             self.assertIsNotNone(self.close(
-                m, BLACKBOARD, lambda p: (200, [{"body": tampered}])))
+                m, BLACKBOARD,
+                lambda p: (200, [{"user": {"login": "example-agent"},
+                                  "body": tampered}])))
             # 取数失败 fail-closed
             blocked = self.close(m, BLACKBOARD, lambda p: (500, None))
             self.assertIsNotNone(blocked)
@@ -325,6 +333,69 @@ class CloseGate(unittest.TestCase):
             self.assertIn("不在配置内", blocked)
             self.assertIsNone(self.close(
                 m, "exampleowner/example-public", fetch))
+
+
+
+class ClosePublisher(unittest.TestCase):
+    """关单门发布账号机械核：登记作者/获准代贴者才算原话证据。"""
+
+    def close_with(self, m, author, body):
+        comment = {"body": body}
+        if author is not None:
+            comment["user"] = {"login": author}
+        return m.gate_write(
+            "PATCH", "/repos/%s/issues/9" % BLACKBOARD,
+            json.dumps({"state": "closed"}),
+            lambda p: (200, [comment]))
+
+    def test_stranger_and_missing_author_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, member_logins={"MemberA": "member-a-login"})
+            # 陌生账号贴的真原话块也不算
+            blocked = self.close_with(m, "stranger", evidence_body())
+            self.assertIsNotNone(blocked)
+            self.assertIn("发布账号", blocked)
+            # 缺发布账号无法核对，fail-closed
+            blocked = self.close_with(m, None, evidence_body())
+            self.assertIsNotNone(blocked)
+            self.assertIn("发布账号", blocked)
+
+    def test_bound_self_post_and_authorized_relay_allow(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, member_logins={"MemberA": "member-a-login",
+                                          "MemberB": "member-b-login"},
+                        authorized_posters=["dispatcher-bot"])
+            # 自贴头 + 绑定 login 发布：放行
+            self.assertIsNone(self.close_with(
+                m, "member-a-login", evidence_body()))
+            # 自贴头 + 获准代贴者发布：放行
+            self.assertIsNone(self.close_with(
+                m, "dispatcher-bot", evidence_body()))
+            # 代贴头 + 获准代贴者：放行；代贴头 + 成员本人账号：拦
+            self.assertIsNone(self.close_with(
+                m, "dispatcher-bot", evidence_body(relay=True)))
+            self.assertIsNotNone(self.close_with(
+                m, "member-a-login", evidence_body(relay=True)))
+            # 自贴头冒名：MemberB 的账号贴 MemberA 的原话，拦
+            blocked = self.close_with(m, "member-b-login", evidence_body())
+            self.assertIsNotNone(blocked)
+            self.assertIn("绑定 login", blocked)
+
+    def test_unbound_member_self_post_blocks(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)  # 无 member_logins 绑定
+            # 未绑定成员自贴、发布者非获准代贴者：作者身份无法核对，拦
+            blocked = self.close_with(m, "member-a-login", evidence_body())
+            self.assertIsNotNone(blocked)
+            self.assertIn("未绑定", blocked)
+            # own_authors（调度者账号）贴：放行
+            self.assertIsNone(self.close_with(
+                m, "example-agent", evidence_body()))
+            # authorized_posters 形态损坏：fail-closed
+            m = load_in(d, authorized_posters="dispatcher-bot")
+            blocked = self.close_with(m, "example-agent", evidence_body())
+            self.assertIsNotNone(blocked)
+            self.assertIn("authorized_posters", blocked)
 
 
 BRIEF_FIELDS = ["标签", "任务 ID", "分级", "路由卡-契约变化",
