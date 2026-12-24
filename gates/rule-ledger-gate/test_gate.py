@@ -16,10 +16,12 @@ DEMOTE = (f"- [demote] {TODAY} 旧规则乙 | 防什么：误报 | 最后拦住�
 
 
 class T(unittest.TestCase):
-    def run_gate(self, d, text):
+    def run_gate(self, d, text, extra_config=None):
         config = os.path.join(d, "config.json")
+        cfg = {"owner_word": "owner"}
+        cfg.update(extra_config or {})
         with open(config, "w", encoding="utf-8") as f:
-            json.dump({"owner_word": "owner"}, f)
+            json.dump(cfg, f)
         ledger = os.path.join(d, "ledger.md")
         with open(ledger, "w", encoding="utf-8") as f:
             f.write(text)
@@ -48,6 +50,18 @@ class T(unittest.TestCase):
                    f"- [demote] {TODAY} 旧规则乙 | 防什么：误报\n")
             self.assertEqual(r.returncode, 1)
             self.assertIn("缺墓碑字段", r.stdout)
+            # 配置基线在未来时，基线前的 add 不要求配对
+            r = self.run_gate(
+                d, f"- [add] {TODAY} 基线前旧规则\n",
+                extra_config={"rule_ledger_baseline": "2999-01-01",
+                              "timezone": "UTC"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # 基线格式非法 fail-closed（非 0 退出）
+            r = self.run_gate(
+                d, f"- [add] {TODAY} 新规则甲 | 配对降级：旧规则乙\n"
+                   + DEMOTE,
+                extra_config={"rule_ledger_baseline": "not-a-date"})
+            self.assertNotEqual(r.returncode, 0)
 
 
 if __name__ == "__main__":
