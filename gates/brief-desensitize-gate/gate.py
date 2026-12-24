@@ -33,11 +33,15 @@ def _load_gate_config(required=("own_interface_domains",)):
 TOKEN_PATTERNS = [
     ("token 形态", re.compile(
         r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
-        r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|"
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN [A-Z ]*PRIVATE KEY|"
-        r"-----BEGIN\b")),
+        r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}")),
+    # 私钥头大小写不敏感：小写/混合大小写写法同样拦，词数有界防回溯
+    ("私钥头", re.compile(
+        r"(?i)-----begin\s+(?:[a-z]+\s+){0,3}private\s+key(?:-----)?|"
+        r"-----begin\b")),
     ("JWT", re.compile(
-        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+        # 段长有界，避免长串无点字符上回溯
+        r"eyJ[A-Za-z0-9_-]{8,2000}\.[A-Za-z0-9_-]{8,2000}\."
+        r"[A-Za-z0-9_-]{8,2000}")),
     ("Bearer 凭据", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}")),
     ("支付/云 token 形态", re.compile(
         r"sk_live_[A-Za-z0-9]{8,}|rk_live_[A-Za-z0-9]{8,}|"
@@ -47,12 +51,18 @@ TOKEN_PATTERNS = [
         r"AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}")),
     ("token 前缀切断形态", re.compile(
         r"\b(?:gh[pousr]_|github_pat_|sk_live_|sk-proj-|xox[baprs]-|"
-        r"glpat-|npm_|AIza)[A-Za-z0-9_-]{4,}")),
+        r"glpat-|npm_|AIza)[A-Za-z0-9_-]{4,}|"
+        # 前缀后被空格切断再接 token 本体（零宽切断在 scan 里先剥零宽，
+        # 剥完即还原成上面第一种形态，同样命中）
+        r"\b(?:gh[pousr]_|github_pat_)[ \t]+[A-Za-z0-9_-]{4,}")),
 ]
 
 PATTERNS = TOKEN_PATTERNS + [
     ("手机号", re.compile(r"(?<!\d)1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)")),
-    ("邮箱", re.compile(r"[\w.+-]+\s*(?:@|\[at\]|\(at\))\s*[\w-]+\.[\w.]+", re.I)),
+    # 各段长度有界，避免长串词字符上灾难性回溯
+    ("邮箱", re.compile(
+        r"[\w.+-]{1,64}\s{0,3}(?:@|\[at\]|\(at\))\s{0,3}"
+        r"[\w-]{1,63}(?:\.[\w-]{1,63})+", re.I)),
     ("身份证", re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")),
     ("IP", re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")),
 ]
