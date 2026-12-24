@@ -14,7 +14,12 @@ config.json 读（见 config.example.json），缺配置 fail-closed 报错，�
    未绑定时退回成员名与作者 login 同名比对；作者自验、CI 绿、机器人评论不算），
    未注册/不在配置内的仓先分类再合。取数非 200 一律 fail-closed 拦截。
 3. 黑板关单门：PATCH 黑板仓 issue state=closed 前查结论原话在单上，
-   原话块 sha256 必须重算对得上，只有摘要/只有哈希字样不许关。
+   原话块 sha256 必须重算对得上，只有摘要/只有哈希字样不许关；
+   且原话评论的实际发布账号须是登记作者（member_logins 绑定 login）
+   或获准代贴者（own_authors/authorized_posters），陌生账号贴的原话
+   不算。机械检查只核「原话在单上+发布账号合规」；调度者关单前与
+   收到原文逐字比对的独立核验是另一层（见 adopt/hosted-assistants.md
+   状态表），门不替代它、也不因门放行而免除。
    目标仓不在配置内（private_repos/blackboard_repo/known_repos/注册表）时拦截。
 4. 派活简报门：开单/补标签带 swarm 与任一 agent:<成员> 标签即派活，
    body 须过简报检查全部必填字段（含结论贴回路径）；目标仓不在配置内拦截。
@@ -97,6 +102,86 @@ def _member_login(reviewer, cfg=None):
                 return login.strip(), True
             return None, False
     return None, True
+
+
+def _authorized_posters(cfg=None):
+    """获准代贴者 login 集合（小写）：own_authors（调度者/自家账号）
+    + config 可选键 authorized_posters。返回 (set, ok)：authorized_posters
+    形态损坏（非列表/含非字符串）ok=False，调用方 fail-closed。"""
+    cfg = cfg or _cfg()
+    posters = {a.lower() for a in cfg["own_authors"]
+               if isinstance(a, str) and a.strip()}
+    raw = cfg.get("authorized_posters")
+    if raw is None:
+        return posters, True
+    if not isinstance(raw, list) or any(
+            not isinstance(a, str) or not a.strip() for a in raw):
+        return posters, False
+    posters |= {a.strip().lower() for a in raw}
+    return posters, True
+
+
+def _member_head(body):
+    """原话评论成员头：返回 (kind, member)，kind 为 relay/self；
+    无成员头返回 (None, None)。只看正文前三行。"""
+    head_lines = "\n".join((body or "").splitlines()[:3])
+    m = re.search(r"代贴原话｜成员：([A-Za-z][\w\-]*)", head_lines)
+    if m:
+        return "relay", m.group(1)
+    m = re.match(r"\s*\[([A-Za-z][\w\-]*)\]", head_lines)
+    if m:
+        return "self", m.group(1)
+    return None, None
+
+
+def _publisher_ok(comment, cfg=None):
+    """原话评论发布账号机械核对。返回 (ok, reason)。
+
+    - 发布账号缺失/陌生账号：不算原话证据；
+    - 代贴头：成员须在 members 名单，发布账号须是获准代贴者
+      （own_authors/authorized_posters）；
+    - 自贴头：成员须在名单，发布账号须是该成员 member_logins 绑定
+      login 或获准代贴者；成员未绑定且发布者非获准代贴者时无法核对
+      作者身份，fail-closed 不算；
+    - 无成员头：发布账号须是获准代贴者或任一成员绑定 login。
+    配置损坏（authorized_posters/member_logins 形态不对）fail-closed。"""
+    cfg = cfg or _cfg()
+    author = (comment.get("author") or "").strip()
+    if not author:
+        return False, "原话评论缺发布账号，无法核对作者，不算证据"
+    posters, ok = _authorized_posters(cfg)
+    if not ok:
+        return False, "authorized_posters 配置损坏，fail-closed 不认原话"
+    kind, member = _member_head(comment.get("body") or "")
+    if kind is not None and member not in _members(cfg):
+        return False, f"原话成员头 {member} 不在 members 名单，不算证据"
+    if kind == "relay":
+        if author.lower() in posters:
+            return True, ""
+        return False, (f"代贴原话发布账号 {author} 不在获准代贴名单"
+                       "（own_authors/authorized_posters），不算证据")
+    if kind == "self":
+        bound, binding_ok = _member_login(member, cfg)
+        if not binding_ok:
+            return False, f"成员 {member} 的 member_logins 绑定损坏，fail-closed"
+        if bound is not None and author.lower() == bound.lower():
+            return True, ""
+        if author.lower() in posters:
+            return True, ""
+        if bound is None:
+            return False, (f"成员 {member} 未绑定 member_logins，发布账号 "
+                           f"{author} 又非获准代贴者，作者身份无法核对，不算证据")
+        return False, (f"自贴原话发布账号 {author} 不是成员 {member} 的"
+                       f"绑定 login {bound}，也不在获准代贴名单，不算证据")
+    if author.lower() in posters:
+        return True, ""
+    raw = cfg.get("member_logins")
+    if isinstance(raw, dict) and any(
+            isinstance(v, str) and v.strip().lower() == author.lower()
+            for v in raw.values()):
+        return True, ""
+    return False, (f"原话发布账号 {author} 不是登记作者（member_logins）"
+                   "也不是获准代贴者（own_authors/authorized_posters），不算证据")
 
 
 def _registry_path(cfg=None):
@@ -317,8 +402,9 @@ def _evidence_verdict(ev, pr_author, head, fetch=None):
         return None
     cbody = comment.get("body") or ""
     cauthor = (comment.get("user") or {}).get("login") or ""
-    if cauthor not in _own_authors(cfg) and cauthor not in _members(cfg):
-        return None  # 黑板评论作者不是自家账号或成员
+    ok, _ = _publisher_ok({"author": cauthor, "body": cbody}, cfg)
+    if not ok:
+        return None  # 黑板评论发布账号不是登记作者或获准代贴者
     if _original_block_hash(cbody) != block_hash:
         return None  # 黑板上没有同一哈希且重算对得上的原话块
     hits = re.findall(r"裁决[：:]\s*(PASS\+NOTES|PASS|FAIL)\b", body)
@@ -362,9 +448,18 @@ def close_decision(repo, comments):
                            "（private_repos/blackboard_repo/known_repos/注册表），"
                            "先登记配置再关单，不静默放行")
         return True, "配置内非黑板仓，放行"
+    publisher_reasons = []
     for c in comments:
         if _original_block_hash(c.get("body") or ""):
-            return True, "结论原话已在单上且 sha256 重算对得上，放行关单"
+            ok, reason = _publisher_ok(c, cfg)
+            if ok:
+                return True, ("结论原话已在单上、sha256 重算对得上、"
+                              "发布账号是登记作者或获准代贴者，放行关单")
+            publisher_reasons.append(reason)
+    if publisher_reasons:
+        return False, ("拦：黑板单上有原话块但发布账号核对不过——"
+                       + "；".join(publisher_reasons)
+                       + "。先由登记作者自贴或获准代贴者代贴再关单")
     return False, ("拦：黑板单上没有哈希重算对得上的结论原话块"
                    "（只有摘要或只有 sha256 字样不算），先贴原话再关单")
 
@@ -557,7 +652,8 @@ def gate_write(method, path, payload, fetch):
                 if comments is None:
                     return "拦：关单前读不到黑板单评论（取数失败），fail-closed"
                 allow, reason = close_decision(
-                    repo, [{"body": c.get("body")} for c in comments
+                    repo, [{"author": (c.get("user") or {}).get("login"),
+                            "body": c.get("body")} for c in comments
                            if isinstance(c, dict)])
                 if allow:
                     return None
