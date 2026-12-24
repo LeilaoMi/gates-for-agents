@@ -47,7 +47,7 @@ def main():
     size = os.path.getsize(f"{HOME}/MEMORY.md") if os.path.exists(f"{HOME}/MEMORY.md") else -1
     if size > 12288:
         problems.append(f"MEMORY.md {size} 字节 > 12288 上限")
-    reg_path = f"{HOME}/workspace/gates/pending-decisions.md"
+    reg_path = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/pending-decisions.md")
     if not os.path.exists(reg_path):
         problems.append("待拍板注册表缺失")
         sched = parked = 0
