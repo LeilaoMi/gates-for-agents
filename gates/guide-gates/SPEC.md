@@ -1,11 +1,34 @@
 # guide-gates
 
-吸收 muse-self-guide 四条为机械门（the owner 2026-12-24 定：进门禁不进文档）。
-1 slim-audit  瘦身必带审计：旧版每条非空行须在新版有落点，或在审计文件里逐条登记删除理由
-2 compaction  压缩轮换台账：5 次预警、8 次必须换聊；check 时超阈值 exit 1
-3 cap-ledger  能力台账：cap 版本进位须批准+落地+实测三字段齐全，版本单调
-4 memory-gate 记忆候选先审后升：MEMORY.md 新增行须在候选台账有 the owner 原话来源登记
+层级：通用核心。实现：`gates/guide-gates/gate.py`；对抗测试：`gates/guide-gates/test_gate.py`。状态目录统一 `~/.gates-for-agents`（可用 `GATES_HOME` 改）。
 
-## 配置
+## 防什么
 
-个性化参数（自有域名、名册、仓名、阈值）见仓库根 `config.example.json`，复制为 `config.json` 后填自己的值；不要把个人值写回本仓。
+四件容易只写进文档、实际没人执行的维护动作：①`slim-audit` 文档瘦身必带审计，旧版每条非空行须在新版有落点或在审计文件登记删除理由；②`compaction` 上下文压缩轮换台账，5 次预警备交接、8 次必须换聊；③`cap-ledger` 能力台账条目须含问题短板、实际效果、审核三字段；④`memory-gate` 记忆文件新增行须先在候选台账登记来源，`memory-snapshot` 建基线。
+
+## 触发
+
+瘦身常驻文件、压缩计数变化、能力台账进位、记忆文件变更时分别跑对应子命令。
+
+## 输入示例
+
+```bash
+python3 gates/guide-gates/gate.py slim-audit old.md new.md audit.md
+python3 gates/guide-gates/gate.py compaction record <chat> <次数>
+python3 gates/guide-gates/gate.py compaction check
+python3 gates/guide-gates/gate.py cap-ledger ledger.md
+python3 gates/guide-gates/gate.py memory-snapshot MEMORY.md
+python3 gates/guide-gates/gate.py memory-gate MEMORY.md candidates.md
+```
+
+## 退出码
+
+0 通过；1 有未登记行/压缩达 8 次/台账缺字段/记忆新增未登记；未知子命令退出 2。无参数会抛异常以非 0 退出。
+
+## 边界
+
+字段名与阈值（5/8 次）写死在实现里，改口径改代码并补测试。`memory-gate` 只查新增行是否在候选台账出现，不判来源真伪。
+
+## 配置键
+
+`GATES_HOME`（默认 `~/.gates-for-agents`），状态落 `$GATES_HOME/guide-gates-state.json`。
