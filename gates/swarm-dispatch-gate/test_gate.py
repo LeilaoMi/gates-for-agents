@@ -73,10 +73,6 @@ class T(unittest.TestCase):
             self.assertIn("派活门拦下", r.stdout)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DefaultConfigPath(unittest.TestCase):
     def test_example_config_paths_resolve(self):
         # 不注入 SWARM_BRIEF_CHECK/GATES_REGISTRY，走 config.example.json 默认路径
@@ -92,3 +88,7 @@ class DefaultConfigPath(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertNotIn("检查器不存在", r.stderr)
         self.assertNotIn("注册表读不了", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
