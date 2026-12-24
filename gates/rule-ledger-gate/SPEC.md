@@ -29,4 +29,4 @@ python3 gates/rule-ledger-gate/gate.py --self-test
 
 ## 配置键
 
-`GATE_RULE_LEDGER` 指定默认台账路径（缺省当前目录 `rule-ledger.md`）；`config.json` 必填键 `owner_word`（缺配置 fail-closed）；基线日期常量 `BASELINE` 在 `gate.py` 里，换成你的台账基线日。
+`GATE_RULE_LEDGER` 指定默认台账路径（缺省当前目录 `rule-ledger.md`）；`config.json` 必填键 `owner_word`（缺配置 fail-closed）；可选键 `rule_ledger_baseline`（默认 `2026-12-24`，换成你的台账基线日）、`timezone`（默认 `Asia/Shanghai`，豁免日期口径）。
