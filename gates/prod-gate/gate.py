@@ -4,14 +4,14 @@
 用法（库）：from prod_gate import assert_fresh_snapshot, save_snapshot
 - 写前先 GET 线上现行值，save_snapshot(name, payload) 落盘带时间戳。
 - assert_fresh_snapshot(name) 在快照缺失或超过 3600 秒时抛错，写操作不得继续。
-快照目录 ~/workspace/gates/snapshots/，只存配置结构，不存凭据。
+快照目录 ~/.gates-for-agents/snapshots/，只存配置结构，不存凭据。
 """
 import json
 import os
 import re
 import time
 
-SNAP_DIR = os.path.expanduser("~/workspace/gates/snapshots")
+SNAP_DIR = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/snapshots")
 MAX_AGE = 3600
 
 
