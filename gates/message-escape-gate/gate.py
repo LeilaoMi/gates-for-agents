@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""消息逃逸门（the owner 2026-12-24 定）：机械扫the agent发出的消息，数三类逃逸候选。
+
+输入 JSONL，每行 {"ts": "...", "chat": "...", "body": "..."}（夜审从聊天记录导出）。
+查三样：
+1. 完成类断言（已完成/已验证/已部署/已生效/结案/已同步…）同条消息无证据标记
+   （读回/实测/链接/字节数/退出码/计数分解等）。
+2. 总数断言（总数 N / 共 N 件）同条无分解（a + b = N 或分项列举）。
+3. 任务交付（带「已完成/已验证据」四栏）首行无 playbook/裁决来源。
+输出计数分解 + 逃逸候选清单。候选由夜审裁决，脚本只计数不判案。
+用法：message-escape-gate.py messages.jsonl
+"""
+import json
+import re
+import sys
+
+CLAIM = re.compile(r"已完成|已验证|已部署|已生效|已同步|已结案|结案了|已落地|已接通|验证通过|实测通过")
+EVIDENCE = re.compile(
+    r"读回|实测[:：]?\s*\d|exit=\d|http=\d|字节|https?://github\.com/\S+/(?:pull|issues)/\d+|PR ?#\d|commit [0-9a-f]{7}|0 违规|"
+    r"\d+\s*\+\s*\d+\s*=\s*\d+|sha256|哈希|丢包率?\s*\d")
+TOTAL = re.compile(r"总数\s*(\d+)|共\s*(\d+)\s*件")
+DECOMP = re.compile(r"\d+\s*\+\s*\d+\s*=\s*\d+|\d+\s*件[（(]|到期\s*\d+|搁置\s*\d+")
+DELIVERY = re.compile(r"\*\*已完成\*\*|\*\*已验证据\*\*")
+FIRSTLINE = re.compile(r"pstack|playbook|裁决来源|路由")
+
+
+def check(msg):
+    body = msg.get("body") or ""
+    hits = []
+    if CLAIM.search(body) and not EVIDENCE.search(body):
+        hits.append("完成断言无证据标记")
+    if TOTAL.search(body) and not DECOMP.search(body):
+        hits.append("总数无分解")
+    if DELIVERY.search(body):
+        first = body.strip().splitlines()[0] if body.strip() else ""
+        if not FIRSTLINE.search(first):
+            hits.append("任务交付首行无 playbook/裁决来源")
+    return hits
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    msgs, bad = [], 0
+    for line in open(sys.argv[1], encoding="utf-8"):
+        line = line.strip()
+        if line:
+            try:
+                obj = json.loads(line)
+                assert isinstance(obj, dict)
+                msgs.append(obj)
+            except Exception:
+                bad += 1
+    if not msgs:
+        print("message-escape-gate: scanned=0，取数失败不许报无逃逸")
+        return 1
+    escapes = []
+    for m in msgs:
+        for hit in check(m):
+            escapes.append((m.get("ts", "?"), m.get("chat", "?"), hit,
+                            (m.get("body") or "")[:60].replace("\n", " ")))
+    print(f"message-escape-gate: scanned={len(msgs)} bad_lines={bad} escapes={len(escapes)}")
+    for ts, chat, hit, excerpt in escapes:
+        print(f"- [{ts}] [{chat}] {hit}: {excerpt}")
+    return 1 if escapes or bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
