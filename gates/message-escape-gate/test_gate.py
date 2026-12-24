@@ -32,6 +32,9 @@ class T(unittest.TestCase):
                       m.check({"body": delivery}))
         delivery_ok = "playbook: x，裁决来源：独立审查\n**已完成** exit=0\n内容"
         self.assertEqual(m.check({"body": delivery_ok}), [])
+        # GitHub PR 链接算证据标记
+        self.assertEqual(m.check(
+            {"body": "已完成 https://github.com/example/repo/pull/12"}), [])
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
@@ -55,6 +58,10 @@ class T(unittest.TestCase):
             r = cli(good)
             self.assertEqual(r.returncode, 0)
             self.assertIn("escapes=0", r.stdout)
+            # 非对象 JSON 行记 bad，不崩溃
+            r = cli("[1,2]\n" + good)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("bad_lines=1", r.stdout)
             # 空输入不许报无逃逸
             r = cli("")
             self.assertEqual(r.returncode, 1)
