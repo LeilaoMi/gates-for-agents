@@ -49,9 +49,8 @@ def _config_threshold():
         mod = importlib.util.module_from_spec(spec)
         sys.modules["config"] = mod
         spec.loader.exec_module(mod)
-    if not os.path.isfile(mod.config_path()):
-        return 30
-    value = mod.load().get("cron_lateness_threshold_minutes", 30)
+    value = mod.load(required=["cron_lateness_threshold_minutes"])[
+        "cron_lateness_threshold_minutes"]
     return value
 
 
