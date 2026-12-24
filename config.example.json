@@ -41,8 +41,8 @@
     "ExampleClosedItem",
     "example-closed-service"
   ],
-  "registry_file": "registry.json",
-  "brief_check_file": "swarm-brief-check.py",
+  "registry_file": "tools/registry.example.json",
+  "brief_check_file": "tools/swarm-brief-check.py",
   "known_repos": [
     "exampleowner/example-public-repo"
   ]
