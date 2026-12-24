@@ -1,6 +1,6 @@
 # gates-for-agents
 
-> English summary: gates-for-agents is a set of 19 mechanical guard gates for AI coding agents. Each gate blocks one class of real, previously-observed mistake (unsupported completion claims, leaked secrets in briefs, merges without independent review, silent fetch failures reported as "all quiet", and so on). Gates are fail-closed: missing evidence blocks instead of passing. Bypasses require a written reason and are audit-logged; what cannot be blocked at write time (e.g. chat assertions) is counted afterwards as escapes. Reference implementations are dependency-free Python 3 (standard library only), each with adversarial tests. Gates split into a general core usable by a single agent, and a multi-agent collaboration layer (dispatch briefs, roster reconciliation, wait-for-all review). See `adopt/` for Claude Code, Cursor, Codex/CLI, and hosted-assistant integration, and `GLOSSARY.md` for terms.
+> English summary: gates-for-agents is a set of 20 mechanical guard gates for AI coding agents. Each gate blocks one class of real, previously-observed mistake (unsupported completion claims, leaked secrets in briefs, merges without independent review, silent fetch failures reported as "all quiet", and so on). Gates are fail-closed: missing evidence blocks instead of passing. Bypasses require a written reason and are audit-logged; what cannot be blocked at write time (e.g. chat assertions) is counted afterwards as escapes. Reference implementations are dependency-free Python 3 (standard library only), each with adversarial tests. Gates split into a general core usable by a single agent, and a multi-agent collaboration layer (dispatch briefs, roster reconciliation, wait-for-all review). See `adopt/` for Claude Code, Cursor, Codex/CLI, and hosted-assistant integration, and `GLOSSARY.md` for terms.
 
 文档管不住 agent 犯错，必须加门禁。写进文件的规矩不算数，能机械拦截、对账、到期询问的才算数。
 
@@ -65,9 +65,9 @@ exit=1
 | `GH_GATE_BYPASS_REASON` | 未设 | gh-gate 绕过理由；带理由才放行并写审计日志，无理由不绕 |
 | `GATE_RULE_LEDGER` | `rule-ledger.md`（当前目录） | rule-ledger-gate 的默认台账路径 |
 
-注意：个性化值统一从 `config.json` 读。19 道门里 12 道读配置、7 道不读（机械统计口径：`gate.py` 里有配置加载调用）：
+注意：个性化值统一从 `config.json` 读。20 道门里 13 道读配置、7 道不读（机械统计口径：`gate.py` 里有配置加载调用）：
 
-- **必填配置 9 道**（缺文件、坏 JSON、缺必填键一律 fail-closed 报错，不静默按空名单放行）：brief-desensitize、cron-lateness、gate-escape-audit、gh-gate、prod-gate、roster-count、rule-ledger、stale-memory、swarm-dispatch。
+- **必填配置 10 道**（缺文件、坏 JSON、缺必填键一律 fail-closed 报错，不静默按空名单放行）：brief-desensitize、cron-lateness、gate-escape-audit、gh-gate、prod-gate、roster-count、memory-freshness、rule-ledger、stale-memory、swarm-dispatch。
 - **可选配置 3 道**（缺配置文件用代码默认值，文件在但损坏仍 fail-closed）：copy-state（`timezone`、`copy_state_max_current_age_days`、`copy_state_files`）、delete-gate（`delete_backup_max_age_days`）、retry-gate（`retry_window_seconds`、`retry_limit`、`retry_changed_limit`）。rule-ledger 另有可选键 `timezone`、`rule_ledger_baseline`。
 - **不读配置 7 道**：claim、guide-gates、message-escape、quota-ledger、silence-log、time-gate、wait-all（只用环境变量与参数）。
 
@@ -81,7 +81,7 @@ exit=1
 
 分两层：**通用核心**单 agent 就能用；**多 agent 协作**依赖名册、黑板与派活流程。每门一句人话，细节看各自 SPEC。
 
-### 通用核心（15 道）
+### 通用核心（16 道）
 
 | 门 | 防什么（一句话） |
 |---|---|
@@ -92,6 +92,7 @@ exit=1
 | [delete-gate](gates/delete-gate/SPEC.md) | 删文件前必须有备份或清单证明，无证明不许删。 |
 | [gh-gate](gates/gh-gate/SPEC.md) | GitHub 写入口硬门：裸引用、公开面泄漏、未审合并、黑板关单无原话、派活简报不合格，逐项拦（后三项属多 agent 协作层）。 |
 | [guide-gates](gates/guide-gates/SPEC.md) | 文档瘦身带审计、上下文压缩计数、能力台账、记忆新增先登记来源，四件小事机械化。 |
+| [memory-freshness-gate](gates/memory-freshness-gate/SPEC.md) | 记忆文件字节上限、对账日期、mtime 与今日日记机械查，大脑不落盘就报。 |
 | [message-escape-gate](gates/message-escape-gate/SPEC.md) | 事后扫 agent 发出的消息，数「完成断言无证据、总数无分解」等逃逸候选。 |
 | [prod-gate](gates/prod-gate/SPEC.md) | 生产写操作前必须有一小时内的线上快照，凭记忆改生产配置直接抛错。 |
 | [quota-ledger-gate](gates/quota-ledger-gate/SPEC.md) | 报额度前对账本机械重算，分解对不上不许报。 |
