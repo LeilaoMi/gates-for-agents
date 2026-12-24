@@ -29,4 +29,4 @@ cat runs.jsonl | python3 gates/cron-lateness-gate/gate.py
 
 ## 配置键
 
-无环境变量、不读 `config.json`。阈值用 `--threshold-min` 传，默认 30。
+阈值读 config.json 的 cron_lateness_threshold_minutes，缺配置 fail-closed；--threshold-min 可显式覆盖。
