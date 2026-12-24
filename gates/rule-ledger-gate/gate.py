@@ -42,7 +42,7 @@ DEFAULT_BASELINE = date(2026, 12, 24)
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 # 兼容旧引用名；真实基线以 config 可选键为准，检查时现读。
 BASELINE = DEFAULT_BASELINE
-ENTRY = re.compile(r"^- \[(add|demote)\]\s+(\d{4}-\d{2}-\d{2})\s+(.+)$")
+ENTRY = re.compile(r"^- \[(add|demote)\][ \t]{1,8}(\d{4}-\d{2}-\d{2})[ \t]{1,8}(\S.{0,512})$")
 ANY_ENTRY = re.compile(r"^- \[")
 TOMBSTONE = ("防什么", "最后拦住", "降到", "恢复信号", "观察场面")
 def _cfg():
