@@ -107,6 +107,13 @@ class TestCheckCommand(unittest.TestCase):
                 blocked, reason = hook_guard.check_command(cmd)
                 self.assertFalse(blocked, f"应放未放：{cmd}（{reason}）")
 
+    def test_curl_combined_long_data_blocked(self):
+        # 回归：组合短选项粘连长数据（>512）不得绕过写判定
+        for flag in ("-sSd", "-sT", "-sF@"):
+            cmd = f"curl {flag}{'A' * 600} https://api.github.com/repos/a/b/issues"
+            with self.subTest(flag=flag):
+                self.assertTrue(hook_guard.check_command(cmd)[0], cmd[:40])
+
     def test_empty_fail_closed(self):
         self.assertTrue(hook_guard.check_command("")[0])
         self.assertTrue(hook_guard.check_command(None)[0])
