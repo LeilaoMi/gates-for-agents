@@ -48,6 +48,13 @@ class T(unittest.TestCase):
         violations, _ = m.check_text(marker(days_ago=91, status="暂定"),
                                      "t.md", today=TODAY)
         self.assertEqual(violations, [])
+        # 配置阈值：max_age_days 收紧后 10 天前的现行副本也违规
+        violations, _ = m.check_text(marker(days_ago=10), "t.md",
+                                     today=TODAY, max_age_days=7)
+        self.assertTrue(any("> 7 天" in v for v in violations))
+        violations, _ = m.check_text(marker(days_ago=10), "t.md",
+                                     today=TODAY, max_age_days=30)
+        self.assertEqual(violations, [])
         # 未闭合标记拦截
         violations, _ = m.check_text(marker()[:-1], "t.md", today=TODAY)
         self.assertTrue(any("未在同一行闭合" in v for v in violations))
