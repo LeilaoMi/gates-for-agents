@@ -1,9 +1,49 @@
 {
-  "own_interface_domains": ["example-own.workers.dev"],
-  "private_repos": ["yourname/your-private-repo"],
-  "blackboard_repo": "yourname/your-blackboard",
-  "roster": {"core": 10, "blackboard": 7, "total": 17},
+  "own_interface_domains": [
+    "example-own.workers.dev",
+    "exampleowner.cc.cd"
+  ],
+  "private_repos": [
+    "exampleowner/example-swarm",
+    "exampleowner/example-private-repo"
+  ],
+  "blackboard_repo": "exampleowner/example-swarm",
+  "own_authors": [
+    "example-agent",
+    "ExampleOwner"
+  ],
+  "members": [
+    "MemberA",
+    "MemberB",
+    "MemberC"
+  ],
+  "roster": {
+    "core": 2,
+    "blackboard": 1,
+    "total": 3
+  },
   "memory_byte_cap": 12288,
+  "memory_file": "~/MEMORY.md",
+  "memory_files": [
+    "~/MEMORY.md",
+    "~/AGENTS.md",
+    "~/memory/groups/example-swarm.md"
+  ],
+  "stale_memory_files": [
+    "~/MEMORY.md",
+    "~/memory/topics/*.md"
+  ],
+  "pending_decisions_file": "~/.gates-for-agents/pending-decisions.md",
   "prod_snapshot_max_age_seconds": 3600,
-  "cron_lateness_threshold_minutes": 30
+  "cron_lateness_threshold_minutes": 30,
+  "owner_word": "owner",
+  "stale_aliases": [
+    "ExampleClosedItem",
+    "example-closed-service"
+  ],
+  "registry_file": "registry.json",
+  "brief_check_file": "swarm-brief-check.py",
+  "known_repos": [
+    "exampleowner/example-public-repo"
+  ]
 }
