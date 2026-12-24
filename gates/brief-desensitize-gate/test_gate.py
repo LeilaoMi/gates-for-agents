@@ -40,6 +40,19 @@ class T(unittest.TestCase):
         self.assertIn("JWT", m.scan(jwt, DOMAINS))
         # 切断形态：前缀后长度不足完整 token 也拦
         self.assertTrue(m.scan("残片 ghp_ab12", DOMAINS))
+        # 小写/混合大小写私钥头同样拦
+        self.assertIn("私钥头", m.scan(
+            "-----begin rsa private key-----", DOMAINS))
+        self.assertIn("私钥头", m.scan(
+            "-----Begin Private Key-----", DOMAINS))
+        self.assertIn("私钥头", m.scan(
+            "-----BEGIN OPENSSH PRIVATE KEY-----", DOMAINS))
+        # ghp_ 后空格切断再接本体、零宽切断，都拦
+        self.assertTrue(m.scan("残片 ghp_ " + "A" * 20, DOMAINS))
+        self.assertTrue(m.scan("残片 ghp_\u200b" + "A" * 20, DOMAINS))
+        self.assertTrue(m.scan("残片 ghp\u200b_" + "A" * 20, DOMAINS))
+        # 长串无 @ 词字符不误报邮箱（有界正则也不回溯爆炸）
+        self.assertEqual(m.scan("a" * 5000, DOMAINS), [])
         self.assertEqual(m.scan("普通简报，目标与完成标准齐全", DOMAINS), [])
 
     def test_cli_and_fail_closed(self):
