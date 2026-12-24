@@ -19,7 +19,7 @@ ALIASES = ["Read Frog", "Hark 连 Wabi", "Altare", "Cohere", "Pythe", "VECTA",
 
 
 def closed_keywords():
-    reg_path = f"{HOME}/workspace/gates/pending-decisions.md"
+    reg_path = os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")+"/pending-decisions.md")
     if not os.path.exists(reg_path):
         return sorted(set(ALIASES))
     reg = open(reg_path, encoding="utf-8").read()
