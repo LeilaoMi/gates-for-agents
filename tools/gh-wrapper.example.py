@@ -8,8 +8,9 @@ gates/gh-gate/gate.py 的 gate_write 判定拦截时不发送（退出 1）。
     python3 tools/gh-wrapper.example.py GET /repos/example/repo/pulls/1
     python3 tools/gh-wrapper.example.py POST /repos/example/repo/issues '{"title":"x","body":"y"}'
     python3 tools/gh-wrapper.example.py PUT /repos/example/repo/pulls/1/merge '{"merge_method":"squash"}'
-    GH_WRAPPER="python3 tools/gh-wrapper.example.py" \
-        python3 gates/gate-escape-audit/gate.py ...   # 只读 GET 契约不变
+    GH_WRAPPER="tools/gh-wrapper.example.py" \
+        python3 gates/gate-escape-audit/gate.py ...   # 只填脚本路径：
+        # 审计自己用 Python 调用 wrapper，带解释器会取数失败
 
 凭据须自备，本文件不含任何凭据、也不落盘保存凭据：
 - 默认从环境变量 GH_TOKEN（或 GITHUB_TOKEN）读令牌，只在请求头里用；
