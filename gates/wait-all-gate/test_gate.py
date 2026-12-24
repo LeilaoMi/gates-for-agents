@@ -56,6 +56,21 @@ class T(unittest.TestCase):
             r = cli("report", "task1")
             self.assertEqual(r.returncode, 0)
             self.assertIn("缺 []", r.stdout)
+            # 路径遍历任务名全子命令拦截，不写到状态目录外
+            for args in (("init", "../evil", "MemberA"),
+                         ("add", "../evil", "MemberA"),
+                         ("report", "../evil"),
+                         ("report", "a/b")):
+                self.assertEqual(cli(*args).returncode, 1, args)
+            self.assertFalse(os.path.exists(os.path.join(d, "evil.json")))
+            # 未登记任务干净退出 1，不抛 traceback
+            r = cli("report", "no-such-task")
+            self.assertEqual(r.returncode, 1)
+            self.assertNotIn("Traceback", r.stderr)
+            # 未知子命令 / 参数缺失退出 2
+            self.assertEqual(cli("bogus", "task1").returncode, 2)
+            self.assertEqual(cli("add", "task1").returncode, 2)
+            self.assertEqual(cli("waive", "task1", "MemberA").returncode, 2)
 
 
 if __name__ == "__main__":
