@@ -1,6 +1,9 @@
 """gh-gate 对抗测试（变异存活点）：裸 #123 引用拦截、全称
 owner/repo#123 放行；公开面域名/token 拦截、私有仓域名豁免；
-check CLI 与 gate_write 同口径。配置用临时合成值。"""
+check CLI 与 gate_write 同口径。另覆盖合并门（作者自审命名域、
+原话哈希、黑板链接、head 绑定）、黑板关单门、派活简报门与
+绕过审计（临时 GATES_HOME，不污染真实目录）。配置用临时合成值。"""
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,23 +18,26 @@ PUBLIC = "/repos/exampleowner/example-public/issues"
 PRIVATE = "/repos/exampleowner/example-private/issues"
 
 
-def write_config(d):
+def write_config(d, member_logins="__omit__", projects=None):
     registry = os.path.join(d, "registry.json")
     with open(registry, "w", encoding="utf-8") as f:
-        json.dump({"projects": [], "members": []}, f)
+        json.dump({"projects": projects or [], "members": []}, f)
+    cfg = {
+        "own_interface_domains": ["example-own.workers.dev"],
+        "private_repos": ["exampleowner/example-private"],
+        "blackboard_repo": "exampleowner/example-swarm",
+        "own_authors": ["example-agent"],
+        "members": ["MemberA", "MemberB"],
+        "known_repos": ["exampleowner/example-public"],
+        "registry_file": registry,
+        "brief_check_file": os.path.join(
+            ROOT, "tools", "swarm-brief-check.py"),
+    }
+    if member_logins != "__omit__":
+        cfg["member_logins"] = member_logins
     config = os.path.join(d, "config.json")
     with open(config, "w", encoding="utf-8") as f:
-        json.dump({
-            "own_interface_domains": ["example-own.workers.dev"],
-            "private_repos": ["exampleowner/example-private"],
-            "blackboard_repo": "exampleowner/example-swarm",
-            "own_authors": ["example-agent"],
-            "members": ["MemberA", "MemberB"],
-            "known_repos": ["exampleowner/example-public"],
-            "registry_file": registry,
-            "brief_check_file": os.path.join(
-                ROOT, "tools", "swarm-brief-check.py"),
-        }, f)
+        json.dump(cfg, f)
     return config
 
 
@@ -104,6 +110,374 @@ class T(unittest.TestCase):
                 [sys.executable, os.path.join(HERE, "gate.py"), "check"],
                 input=req, capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 2)
+
+
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+BLACKBOARD = "exampleowner/example-swarm"
+MERGE_PATH = "/repos/exampleowner/example-public/pulls/7/merge"
+T1_PROJECTS = [{"repo": "exampleowner/example-public", "tier": "T1"}]
+
+
+def original_block(inner):
+    digest = hashlib.sha256(inner.encode()).hexdigest()
+    return ("<!-- original-begin sha256=%s -->\n%s\n<!-- original-end -->"
+            % (digest, inner))
+
+
+def evidence_body(reviewer="MemberA", verdict="PASS", head=HEAD,
+                  inner=None, link=True, relay=False):
+    """完整合并证据：成员头 + head + 黑板评论链接 + 原话块（哈希真算）。"""
+    if inner is None:
+        inner = "裁决：%s\n绑定 head %s\n独立审查结论原文。" % (verdict, head)
+    head_line = ("代贴原话｜成员：%s" % reviewer if relay
+                 else "[%s] 独立审查" % reviewer)
+    lines = [head_line, "head: " + head]
+    if link:
+        lines.append("黑板原话：https://github.com/%s/issues/1"
+                     "#issuecomment-42" % BLACKBOARD)
+    lines.append(original_block(inner))
+    return "\n".join(lines)
+
+
+def merge_fetch(pr_author="example-agent", files=("gate.py",),
+                comments=None, blackboard_body=None,
+                blackboard_author="example-agent", pr_code=200):
+    """合并门 fetch mock：PR 实物/文件/评论/审查/黑板评论全路由。"""
+    if comments is None:
+        comments = [{"user": {"login": "example-agent"},
+                     "body": evidence_body(),
+                     "created_at": "2026-12-24T00:00:00Z"}]
+    if blackboard_body is None:
+        blackboard_body = evidence_body()
+
+    def fetch(path):
+        if path == "/repos/exampleowner/example-public/pulls/7":
+            if pr_code != 200:
+                return pr_code, None
+            return 200, {"user": {"login": pr_author},
+                         "head": {"sha": HEAD}}
+        if "/pulls/7/files" in path:
+            return 200, [{"filename": f} for f in files]
+        if "/issues/7/comments" in path:
+            return 200, comments
+        if "/pulls/7/reviews" in path:
+            return 200, []
+        if path == "/repos/%s/issues/comments/42" % BLACKBOARD:
+            return 200, {"user": {"login": blackboard_author},
+                         "body": blackboard_body}
+        return 404, None
+
+    return fetch
+
+
+def load_in(d, **config_kw):
+    return load({"GATES_CONFIG": write_config(d, **config_kw),
+                 "GATES_HOME": os.path.join(d, "home")})
+
+
+def try_merge(m, fetch):
+    return m.gate_write("PUT", MERGE_PATH,
+                        json.dumps({"merge_method": "squash"}), fetch)
+
+
+class MergeGate(unittest.TestCase):
+    def test_bound_login_equals_author_blocks(self):
+        # 绑定 login == PR 作者 login（大小写不同也算同账号）→ 自审拦
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": "EXAMPLE-AGENT"})
+            blocked = try_merge(m, merge_fetch(pr_author="example-agent"))
+            self.assertIsNotNone(blocked)
+            self.assertIn("无独立 PASS", blocked)
+
+    def test_bound_login_differs_allows(self):
+        # 绑定 login 与作者不同 → 完整证据放行（代贴头同样成立）
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": "member-a-login"})
+            self.assertIsNone(try_merge(m, merge_fetch()))
+            relay = [{"user": {"login": "example-agent"},
+                      "body": evidence_body(relay=True),
+                      "created_at": "2026-12-24T00:00:00Z"}]
+            self.assertIsNone(try_merge(m, merge_fetch(
+                comments=relay,
+                blackboard_body=evidence_body(relay=True))))
+
+    def test_unbound_same_name_blocks(self):
+        # 无绑定：reviewer 名与 pr_author 同名（大小写不敏感）仍拦
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS)
+            blocked = try_merge(m, merge_fetch(pr_author="membera"))
+            self.assertIsNotNone(blocked)
+            self.assertIn("无独立 PASS", blocked)
+            # 无绑定且不同名放行——已知边界：同账号多成员自贴挡不住，
+            # SPEC 明示建议 member_logins 必填，此断言锁定该口径不静默漂移
+            self.assertIsNone(try_merge(
+                m, merge_fetch(pr_author="example-agent")))
+
+    def test_broken_binding_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": ""})
+            self.assertIsNotNone(try_merge(m, merge_fetch()))
+            m = load_in(d, projects=T1_PROJECTS, member_logins="oops")
+            self.assertIsNotNone(try_merge(m, merge_fetch()))
+
+    def test_evidence_defects_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": "member-a-login"})
+            # FAIL 裁决拦；其后新 PASS 覆盖才放行
+            fail = [{"user": {"login": "example-agent"},
+                     "body": evidence_body(verdict="FAIL"),
+                     "created_at": "2026-12-24T00:00:00Z"}]
+            blocked = try_merge(m, merge_fetch(
+                comments=fail,
+                blackboard_body=evidence_body(verdict="FAIL")))
+            self.assertIsNotNone(blocked)
+            self.assertIn("FAIL", blocked)
+            both = fail + [{"user": {"login": "example-agent"},
+                            "body": evidence_body(),
+                            "created_at": "2026-12-24T01:00:00Z"}]
+            self.assertIsNone(try_merge(m, merge_fetch(comments=both)))
+            # 原话块被改（哈希对不上）拦
+            tampered = evidence_body().replace("独立审查结论原文", "改过的结论")
+            self.assertIsNotNone(try_merge(m, merge_fetch(
+                comments=[{"user": {"login": "example-agent"},
+                           "body": tampered,
+                           "created_at": "2026-12-24T00:00:00Z"}],
+                blackboard_body=tampered)))
+            # 无黑板链接拦；黑板上是另一份原话（哈希不同）拦
+            self.assertIsNotNone(try_merge(m, merge_fetch(
+                comments=[{"user": {"login": "example-agent"},
+                           "body": evidence_body(link=False),
+                           "created_at": "2026-12-24T00:00:00Z"}])))
+            self.assertIsNotNone(try_merge(m, merge_fetch(
+                blackboard_body=evidence_body(
+                    inner="裁决：PASS\n绑定 head %s\n另一份原文。" % HEAD))))
+            # 黑板评论是陌生账号贴的拦
+            self.assertIsNotNone(try_merge(m, merge_fetch(
+                blackboard_author="stranger")))
+            # 证据绑定旧 head 拦；陌生账号贴的证据拦
+            old = "f" * 40
+            self.assertIsNotNone(try_merge(m, merge_fetch(
+                comments=[{"user": {"login": "example-agent"},
+                           "body": evidence_body(head=old),
+                           "created_at": "2026-12-24T00:00:00Z"}],
+                blackboard_body=evidence_body(head=old))))
+            self.assertIsNotNone(try_merge(m, merge_fetch(
+                comments=[{"user": {"login": "stranger"},
+                           "body": evidence_body(),
+                           "created_at": "2026-12-24T00:00:00Z"}])))
+
+    def test_merge_tiers_and_fetch_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 未注册仓先分类再合；取不到 PR 实物 fail-closed
+            m = load_in(d)
+            blocked = try_merge(m, merge_fetch())
+            self.assertIsNotNone(blocked)
+            self.assertIn("先分类", blocked)
+            m = load_in(d, projects=T1_PROJECTS)
+            blocked = try_merge(m, merge_fetch(pr_code=404))
+            self.assertIsNotNone(blocked)
+            self.assertIn("fail-closed", blocked)
+            # T3 与纯文档放行（无审查证据也不拦）
+            m = load_in(d, projects=[{"repo": "exampleowner/example-public",
+                                      "tier": "T3"}])
+            self.assertIsNone(try_merge(m, merge_fetch(comments=[])))
+            m = load_in(d, projects=T1_PROJECTS)
+            self.assertIsNone(try_merge(m, merge_fetch(
+                files=("README.md",), comments=[])))
+
+
+class CloseGate(unittest.TestCase):
+    def close(self, m, repo, fetch):
+        return m.gate_write("PATCH", "/repos/%s/issues/9" % repo,
+                            json.dumps({"state": "closed"}), fetch)
+
+    def test_blackboard_close_needs_original_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            good = lambda p: (200, [{"body": evidence_body()}])
+            self.assertIsNone(self.close(m, BLACKBOARD, good))
+            # 只有摘要、只有 sha256 字样不许关
+            for body in ("结论摘要：已通过。",
+                         "sha256=" + "a" * 64 + " 原话哈希在此"):
+                blocked = self.close(
+                    m, BLACKBOARD, lambda p, b=body: (200, [{"body": b}]))
+                self.assertIsNotNone(blocked, body)
+                self.assertIn("原话", blocked)
+            # 原话块被改过（哈希重算对不上）不许关
+            tampered = evidence_body().replace("独立审查结论原文", "改过的")
+            self.assertIsNotNone(self.close(
+                m, BLACKBOARD, lambda p: (200, [{"body": tampered}])))
+            # 取数失败 fail-closed
+            blocked = self.close(m, BLACKBOARD, lambda p: (500, None))
+            self.assertIsNotNone(blocked)
+            self.assertIn("fail-closed", blocked)
+
+    def test_close_unknown_repo_blocks_known_allows(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            fetch = lambda p: (404, None)
+            blocked = self.close(m, "stranger/unknown-repo", fetch)
+            self.assertIsNotNone(blocked)
+            self.assertIn("不在配置内", blocked)
+            self.assertIsNone(self.close(
+                m, "exampleowner/example-public", fetch))
+
+
+BRIEF_FIELDS = ["标签", "任务 ID", "分级", "路由卡-契约变化",
+                "路由卡-独立切片", "路由卡-共享状态冲突", "路由卡-爆炸半径",
+                "名单", "基线 head", "目标", "范围与不做", "完成标准",
+                "深度必查", "状态表", "首轮锁定", "证据格式", "阅读游标",
+                "价值验证日期", "脱敏确认"]
+
+
+def valid_brief():
+    lines = ["%s：示例值" % f for f in BRIEF_FIELDS]
+    lines.append("结论贴回路径：自贴原话，先贴原话、调度者判断在后")
+    lines += ["严重度定义：阻塞/重要/建议", "固定检查：逐项核对"]
+    return "\n".join(lines)
+
+
+class DispatchGate(unittest.TestCase):
+    def create(self, m, repo, body, labels, fetch=lambda p: (404, None)):
+        return m.gate_write(
+            "POST", "/repos/%s/issues" % repo,
+            json.dumps({"title": "派活", "body": body, "labels": labels}),
+            fetch)
+
+    def test_dispatch_brief_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            labels = ["swarm", "agent:membera"]
+            self.assertIsNone(self.create(m, BLACKBOARD, valid_brief(),
+                                          labels))
+            blocked = self.create(m, BLACKBOARD, "随便写写", labels)
+            self.assertIsNotNone(blocked)
+            self.assertIn("派活简报不合格", blocked)
+            # 目标仓不在配置内：简报再合格也拦
+            blocked = self.create(m, "stranger/unknown-repo",
+                                  valid_brief(), labels)
+            self.assertIsNotNone(blocked)
+            self.assertIn("不在配置内", blocked)
+            # 非派活单不查简报
+            self.assertIsNone(self.create(m, BLACKBOARD, "随便写写",
+                                          ["bug"]))
+
+    def test_dispatch_two_step_and_patch(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            labels = ["swarm", "agent:membera"]
+            # 两步开单：补标签时回读现单 body 判定
+            ok_fetch = lambda p: (200, {"body": valid_brief(),
+                                        "labels": labels})
+            self.assertIsNone(m.gate_write(
+                "POST", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps({"labels": labels}), ok_fetch))
+            bad_fetch = lambda p: (200, {"body": "不合格", "labels": labels})
+            self.assertIsNotNone(m.gate_write(
+                "POST", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps({"labels": labels}), bad_fetch))
+            # 回读不到现单 fail-closed
+            blocked = m.gate_write(
+                "POST", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps({"labels": labels}), lambda p: (500, None))
+            self.assertIsNotNone(blocked)
+            self.assertIn("fail-closed", blocked)
+            # PATCH 只改 body：现单已是派活单时新 body 照查
+            self.assertIsNotNone(m.gate_write(
+                "PATCH", "/repos/%s/issues/9" % BLACKBOARD,
+                json.dumps({"body": "改坏了"}), ok_fetch))
+            self.assertIsNone(m.gate_write(
+                "PATCH", "/repos/%s/issues/9" % BLACKBOARD,
+                json.dumps({"body": valid_brief()}), ok_fetch))
+
+
+class OriginalHash(unittest.TestCase):
+    def test_hash_recompute(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            inner = "裁决：PASS\n原文一行。"
+            digest = hashlib.sha256(inner.encode()).hexdigest()
+            self.assertEqual(m._original_block_hash(original_block(inner)),
+                             digest)
+            # 块内改一字、只写哈希字样、无块：都不算
+            self.assertIsNone(m._original_block_hash(
+                original_block(inner).replace("原文", "改文")))
+            self.assertIsNone(m._original_block_hash(
+                "sha256=" + digest))
+            self.assertIsNone(m._original_block_hash("没有原话块"))
+            self.assertIsNone(m._original_block_hash(""))
+            # 哈希按 inner+换行 算的写法同样认（块尾多一空行）
+            digest_nl = hashlib.sha256((inner + "\n").encode()).hexdigest()
+            block_nl = ("<!-- original-begin sha256=%s -->\n%s\n\n"
+                        "<!-- original-end -->" % (digest_nl, inner))
+            self.assertEqual(m._original_block_hash(block_nl), digest_nl)
+
+
+class BypassAudit(unittest.TestCase):
+    def setUp(self):
+        for k in ("GH_ALLOW_BARE_REF", "GH_GATE_BYPASS_REASON"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        for k in ("GH_ALLOW_BARE_REF", "GH_GATE_BYPASS_REASON"):
+            os.environ.pop(k, None)
+
+    def test_bypass_requires_reason_and_writes_audit(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            # BYPASS_LOG 是模块级常量：显式指向临时目录，勿污染真实目录
+            log = os.path.join(d, "home", "bypass.log")
+            m.BYPASS_LOG = log
+            fetch = lambda p: (404, None)
+            # 无理由不绕（GraphQL 写端点默认拦）
+            self.assertIsNotNone(m.gate_write("POST", "/graphql",
+                                              "{}", fetch))
+            self.assertFalse(os.path.exists(log))
+            # 带理由放行且审计落盘（jsonl 含 action 与 reason）
+            os.environ["GH_GATE_BYPASS_REASON"] = "对抗测试绕过"
+            self.assertIsNone(m.gate_write("POST", "/graphql",
+                                           "{}", fetch))
+            with open(log, encoding="utf-8") as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["action"], "graphql")
+            self.assertEqual(rows[0]["reason"], "对抗测试绕过")
+
+    def test_bypass_audit_unwritable_blocks(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            blocker = os.path.join(d, "a-file")
+            with open(blocker, "w", encoding="utf-8") as f:
+                f.write("占位文件，挡住 makedirs")
+            m.BYPASS_LOG = os.path.join(blocker, "bypass.log")
+            fetch = lambda p: (404, None)
+            os.environ["GH_GATE_BYPASS_REASON"] = "有理由但日志写不进去"
+            self.assertIsNotNone(m.gate_write("POST", "/graphql",
+                                              "{}", fetch))
+            # GH_ALLOW_BARE_REF 例外同样要审计，写不进去不放行
+            os.environ.pop("GH_GATE_BYPASS_REASON", None)
+            os.environ["GH_ALLOW_BARE_REF"] = "1"
+            blocked = m.gate_write("POST", PUBLIC, payload("see #123"),
+                                   fetch)
+            self.assertIsNotNone(blocked)
+            self.assertIn("审计", blocked)
+
+    def test_allow_bare_ref_audited(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            log = os.path.join(d, "home", "bypass.log")
+            m.BYPASS_LOG = log
+            os.environ["GH_ALLOW_BARE_REF"] = "1"
+            self.assertIsNone(m.gate_write(
+                "POST", PUBLIC, payload("代贴原话 see #123"),
+                lambda p: (404, None)))
+            with open(log, encoding="utf-8") as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+            self.assertEqual(rows[0]["action"], "allow-bare-ref")
 
 
 if __name__ == "__main__":
