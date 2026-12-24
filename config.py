@@ -65,3 +65,10 @@ def load(required=None):
 
 def state_path(*parts):
     return os.path.join(GATES_HOME, *parts)
+
+
+def resolve(path):
+    """相对路径按仓库根解析，绝对路径原样。"""
+    if os.path.isabs(path):
+        return path
+    return os.path.join(ROOT, path)
