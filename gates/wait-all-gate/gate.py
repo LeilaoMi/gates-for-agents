@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""等齐门（the owner 2026-12-24 定）：多 agent 审查名册全集登记，结论没齐不许汇总裁决。
+"""等齐门（owner 2026-12-24 定）：多 agent 审查名册全集登记，结论没齐不许汇总裁决。
 
 状态文件 ~/.gates-for-agents/wait-all/<task>.json：{roster, received, waivers}
 用法：
@@ -35,7 +35,17 @@ def missing(state):
 
 
 def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
+    if len(sys.argv) < 3:
+        print(__doc__, file=sys.stderr)
+        return 2
     cmd, task = sys.argv[1], sys.argv[2]
+    if cmd in ("init", "add") and len(sys.argv) < 4 or \
+            cmd == "waive" and len(sys.argv) < 5:
+        print(__doc__, file=sys.stderr)
+        return 2
     if cmd == "init":
         if not re.fullmatch(r"[A-Za-z0-9_-]+", task):
             print("拦下：任务名只许字母数字-_"); return 1
