@@ -261,7 +261,7 @@ def _check_curl(tokens, prog):
         if m:
             method = m.group(1).upper()
         elif tok.split("=", 1)[0] in data_flags \
-                or re.match(r"^-[A-Za-z]*[dFT](\S.*)?$", tok):
+                or re.match(r"^-[A-Za-z]{0,16}[dFT](?:\S{1,512})?$", tok):
             has_data = True
         j += 1
     if method in WRITE_METHODS or has_data:
@@ -288,7 +288,7 @@ def _check_git(tokens):
     for tok in args[i + 1:]:
         if tok in ("--force", "-f", "--force-if-includes") \
                 or tok.startswith("--force-with-lease") \
-                or re.match(r"^-[A-Za-z]*f[A-Za-z]*$", tok) \
+                or re.match(r"^-[A-Za-z]{0,16}f[A-Za-z]{0,16}$", tok) \
                 or tok.startswith("+"):
             return _block("拦下：git push 强推（--force/-f/"
                           "--force-with-lease/+refspec）会改写远端历史，"
