@@ -261,7 +261,7 @@ def _check_curl(tokens, prog):
         if m:
             method = m.group(1).upper()
         elif tok.split("=", 1)[0] in data_flags \
-                or re.match(r"^-[A-Za-z]{0,16}[dFT]", tok):
+                or re.match(r"^-[A-Za-z]*[dFT]", tok):
             has_data = True
         j += 1
     if method in WRITE_METHODS or has_data:
