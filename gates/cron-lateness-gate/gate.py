@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""cron-lateness-gate: 定时任务迟到双札门（owner 2026-12-24 批准）。
+"""cron-lateness-gate: 定时任务迟到双札门。
 
-设计借鉴 25ch vm 板 #6603，未经上游实测，我们自己量：
 迟到补跑不洗白。一行两札：到了 / 迟了。执行分母（实际启动数）与
 定时分母（有效排期数）分开记，迟到阈值事前定（config 配置），
 改阈值不回改旧账（本工具只按给定阈值现算，不写回任何账本）。
@@ -15,10 +14,10 @@
       无 file 读 stdin；--self-test 跑自测
 退出码: 0 正常 / 1 有 bad 行、空输入（或 --fail-on-late 且有迟到）/ 2 用法错误
 
-fail-closed（2026-12-24 fresh-eyes B5）：--threshold-min 须有限正数，
+fail-closed：--threshold-min 须有限正数，
 nan/inf/≤0/非数字报错 exit 2；空输入（0 行）违规 exit 1。
 负延迟（提前超阈值）打标 [提前] 并单独计数 early，不洗成 on_time。
-重复 JSON 键 fail-closed（复审 N3，数组 / {"runs":[...]} / JSONL
+重复 JSON 键 fail-closed（数组 / {"runs":[...]} / JSONL
 三形态同口径），不许后键覆盖 scheduled_at 洗白迟到。
 --fail-on-late 时 not_arrived（没到）同样 exit 1，没到比迟到更重。
 多文件参数报错 exit 2 不静默忽略；job/status 等行字段清洗控制字符，
@@ -139,8 +138,11 @@ def evaluate(rows, threshold_min):
                      f"status={clean(row.get('status'))}")
     arrived = counts["on_time"] + counts["late"] + counts["early"]  # 执行分母
     valid = counts["total"] - counts["bad"]               # 定时分母
-    assert (counts["on_time"] + counts["late"] + counts["early"]
-            + counts["not_arrived"] + counts["bad"] == counts["total"])
+    decomposed = (counts["on_time"] + counts["late"] + counts["early"]
+                  + counts["not_arrived"] + counts["bad"])
+    if decomposed != counts["total"]:
+        raise ValueError(
+            f"计数分解对不上：分解 {decomposed} != total {counts['total']}")
     rate = f"{counts['on_time']}/{valid}" if valid else "-"
     lines.append(
         f"cron-lateness-gate: total={counts['total']} "
@@ -172,7 +174,11 @@ def run(raw, threshold_min, fail_on_late):
         print("cron-lateness-gate: 空输入（0 行）违规，"
               "不许以没数据冒充全部准时")
         return 1
-    lines, counts = evaluate(rows, threshold_min)
+    try:
+        lines, counts = evaluate(rows, threshold_min)
+    except ValueError as e:
+        print(f"cron-lateness-gate: {e}", file=sys.stderr)
+        return 1
     for line in lines:
         print(line)
     if counts["bad"]:
@@ -220,7 +226,7 @@ def self_test():
         check("无时区时间记坏行",
               run(json.dumps(SAMPLE), 30, False), 1)
         check("坏输入", run("{oops", 30, False), 1)
-        # B5: 阈值须有限正数 / 空输入违规
+        # 阈值须有限正数 / 空输入违规
         for bad_threshold in (float("nan"), float("inf"), 0, -5):
             check(f"阈值 {bad_threshold} 报错",
                   run(json.dumps(SAMPLE[:1]), bad_threshold, False), 2)
@@ -236,7 +242,7 @@ def self_test():
             and "[提前]" in lines[0]
         fails += 0 if ok else 1
         print(f"{'PASS' if ok else 'FAIL'} 提前 120 分钟记 early: {counts}")
-        # N3: 重复 JSON 键洗白迟到，三形态全拦
+        # 重复 JSON 键洗白迟到，三形态全拦
         dup_row = ('{"job":"a","scheduled_at":"2026-12-24T08:00:00+08:00",'
                    '"scheduled_at":"2026-12-24T10:55:00+08:00",'
                    '"started_at":"2026-12-24T11:00:00+08:00"}')
