@@ -88,7 +88,10 @@ def main(argv=None):
         return 2
     blackboard = cfg["blackboard_repo"]
     registry = os.environ.get("GATES_REGISTRY") or \
-        cfg.get("registry_file") or "registry.json"
+        cfg.get("registry_file") or "tools/registry.example.json"
+    if not os.path.isabs(registry):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        registry = os.path.join(root, registry)
     try:
         with open(registry, encoding="utf-8") as f:
             reg = json.load(f)
