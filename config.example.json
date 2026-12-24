@@ -17,6 +17,11 @@
     "MemberB",
     "MemberC"
   ],
+  "member_logins": {
+    "MemberA": "member-a-login",
+    "MemberB": "member-b-login",
+    "MemberC": "member-c-login"
+  },
   "roster": {
     "core": 2,
     "blackboard": 1,
@@ -45,5 +50,13 @@
   "brief_check_file": "tools/swarm-brief-check.py",
   "known_repos": [
     "exampleowner/example-public-repo"
-  ]
+  ],
+  "timezone": "Asia/Shanghai",
+  "copy_state_max_current_age_days": 90,
+  "copy_state_files": [],
+  "rule_ledger_baseline": "2026-12-24",
+  "delete_backup_max_age_days": 30,
+  "retry_window_seconds": 3600,
+  "retry_limit": 2,
+  "retry_changed_limit": 3
 }
