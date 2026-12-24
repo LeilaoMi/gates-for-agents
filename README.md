@@ -1,10 +1,10 @@
 # gates-for-agents
 
+> English summary: gates-for-agents is a set of 19 mechanical guard gates for AI coding agents. Each gate blocks one class of real, previously-observed mistake (unsupported completion claims, leaked secrets in briefs, merges without independent review, silent fetch failures reported as "all quiet", and so on). Gates are fail-closed: missing evidence blocks instead of passing. Bypasses require a written reason and are audit-logged; what cannot be blocked at write time (e.g. chat assertions) is counted afterwards as escapes. Reference implementations are dependency-free Python 3 (standard library only), each with adversarial tests. Gates split into a general core usable by a single agent, and a multi-agent collaboration layer (dispatch briefs, roster reconciliation, wait-for-all review). See `adopt/` for Claude Code, Cursor, Codex/CLI, and hosted-assistant integration, and `GLOSSARY.md` for terms.
+
 文档管不住 agent 犯错，必须加门禁。写进文件的规矩不算数，能机械拦截、对账、到期询问的才算数。
 
 一套给 AI agent 用的通用门禁：每道门防一类真实犯过的错，fail-closed，绕过必须带理由记审计，逃逸可计数。参考实现 Python 标准库零依赖，个性化参数走配置与环境变量，仓里只放占位示例值。
-
-> English summary: gates-for-agents is a set of 19 mechanical guard gates for AI coding agents. Each gate blocks one class of real, previously-observed mistake (unsupported completion claims, leaked secrets in briefs, merges without independent review, silent fetch failures reported as "all quiet", and so on). Gates are fail-closed: missing evidence blocks instead of passing. Bypasses require a written reason and are audit-logged; what cannot be blocked at write time (e.g. chat assertions) is counted afterwards as escapes. Reference implementations are dependency-free Python 3 (standard library only), each with adversarial tests. Gates split into a general core usable by a single agent, and a multi-agent collaboration layer (dispatch briefs, roster reconciliation, wait-for-all review). See `adopt/` for Claude Code, Cursor, Codex/CLI, and hosted-assistant integration, and `GLOSSARY.md` for terms.
 
 ## 60 秒演示
 
@@ -44,6 +44,7 @@ exit=1
 - `gates/<name>/gate.py` — 参考实现
 - `gates/<name>/test_gate.py` — 对抗测试，没测试的门不算门
 - `tools/swarm-brief-check.py` — 派活简报必填字段检查器（派活门与黑板开单门的依赖）
+- `tools/gh-wrapper.example.py` — `GH_WRAPPER` 只读包装器示例（`GET <path>` 输出 JSON，凭据通道自备、不含凭据）
 - `tools/brief-template.md` — 与检查器字段对齐的简报模板
 - `tools/registry.example.json` — 成员/项目注册表示例（占位值）
 - `config.example.json` — 复制为 `config.json` 填自己的值
@@ -59,12 +60,22 @@ exit=1
 | `GATES_CONFIG` | 仓库根 `config.json` | `config.py` 读取的配置文件路径 |
 | `GATES_REGISTRY` | `config.json` 的 `registry_file` | 成员/项目注册表路径，gh-gate、swarm-dispatch-gate、gate-escape-audit 读 |
 | `SWARM_BRIEF_CHECK` | `config.json` 的 `brief_check_file` | 简报检查器路径，建议指向本仓 `tools/swarm-brief-check.py` |
-| `GH_WRAPPER` | `gh` | gate-escape-audit 调用的 GitHub 读包装器（须支持 `GET <path>` 并输出 JSON） |
+| `GH_WRAPPER` | `gh` | gate-escape-audit 调用的 GitHub 读包装器（须支持 `GET <path>` 并输出 JSON）；示例实现见 `tools/gh-wrapper.example.py`，凭据通道自备 |
 | `GH_ALLOW_BARE_REF` | 未设 | 设为 `1` 时裸引用门放行，仅供逐字代贴原话的工具使用 |
 | `GH_GATE_BYPASS_REASON` | 未设 | gh-gate 绕过理由；带理由才放行并写审计日志，无理由不绕 |
 | `GATE_RULE_LEDGER` | `rule-ledger.md`（当前目录） | rule-ledger-gate 的默认台账路径 |
 
-注意：个性化值统一从 `config.json` 读，缺文件、坏 JSON、缺必填键一律 fail-closed 报错，不静默按空名单放行；少数门（claim、quota、retry 等）不读配置。每道门实际读什么以其 SPEC 的「配置键」段为准，改值前先读那一段。
+注意：个性化值统一从 `config.json` 读。19 道门里 12 道读配置、7 道不读（机械统计口径：`gate.py` 里有配置加载调用）：
+
+- **必填配置 9 道**（缺文件、坏 JSON、缺必填键一律 fail-closed 报错，不静默按空名单放行）：brief-desensitize、cron-lateness、gate-escape-audit、gh-gate、prod-gate、roster-count、rule-ledger、stale-memory、swarm-dispatch。
+- **可选配置 3 道**（缺配置文件用代码默认值，文件在但损坏仍 fail-closed）：copy-state（`timezone`、`copy_state_max_current_age_days`、`copy_state_files`）、delete-gate（`delete_backup_max_age_days`）、retry-gate（`retry_window_seconds`、`retry_limit`、`retry_changed_limit`）。rule-ledger 另有可选键 `timezone`、`rule_ledger_baseline`。
+- **不读配置 7 道**：claim、guide-gates、message-escape、quota-ledger、silence-log、time-gate、wait-all（只用环境变量与参数）。
+
+每道门实际读什么以其 SPEC 的「配置键」段为准，改值前先读那一段。
+
+**绕过环境变量的取舍（写明）**：`GH_GATE_BYPASS_REASON` 与 `GH_ALLOW_BARE_REF` 是普通环境变量，agent 自己就能设置——它们不是防恶意 agent 的安全边界，而是「绕过必须留痕」的摩擦设计：带理由才放行、放行必写审计日志，靠事后审计与夜跑逃逸计数兜底（绕过率异常升高本身就是信号）。需要硬边界时，在包装器/hook 层剥掉这两个变量、或把写凭据放到 agent 拿不到的通道里，不要指望环境变量本身拦人。
+
+**执行位**：`gates/*/gate.py` 与 `tools/*.py` 带 shebang 可直接执行；但经 GitHub Contents API 等渠道推送/下载的文件不保留执行位，clone 或解压后先 `chmod +x gates/*/gate.py tools/*.py`，或统一用 `python3 <gate.py>` 调用（本文示例即如此，不依赖执行位）。
 
 ## 门清单
 
@@ -116,6 +127,7 @@ exit=1
 - **示例配置是占位值**：`config.example.json` 与 `tools/registry.example.json` 里的域名、仓名、成员、名册人数都是占位，复制后必须换成自己的值；没换的值会让门误拦或漏拦。
 - **外部依赖要自备**：`gate-escape-audit` 与 gh-gate 的实物取证依赖你自己的 GitHub 只读包装器（`GH_WRAPPER` / `fetch` 通道，见各自 SPEC 配置键），不是开箱即跑。
 - **门也会错**：误报会训练使用者绕过门。绕过率与逃逸数要一起看；新门上线前须独立对抗审查，见 `reviews/README.md`。
+- **静态分析告警的取舍**：状态目录内的路径拼接（wait-all 任务名、prod-gate 快照名）已做白名单校验防路径遍历；生产代码不用 `assert` 做校验（`-O` 下会消失），计数分解对不上显式报错；扫描正则的量词尽量有界（邮箱、JWT、私钥头、GitHub 链接段）防灾难性回溯。仍保留的宽松形态（如 token 前缀切断形态）是刻意的：简报里出现疑似凭据残片宁可误报拦截、改写材料，也不漏放；被扫文件由操作者自己指定路径，门按设计读取它，这不是路径遍历面。
 
 ## 路线图（只登记，未实现）
 
@@ -125,6 +137,17 @@ exit=1
 - `mutation-binding-gate`：审查结论绑定的 head 之后若有新提交，旧结论自动失效。
 - `engine-parity-gate`：同一判定在不同执行引擎/入口下结果须一致，防入口间口径漂移。
 - `spec-conflict-gate`：SPEC 与实现不一致（退出码、配置键、字段）时机械报警。
+
+## 卸载与回滚
+
+本仓不装系统服务、不写注册表、不需要 pip 包，卸载就是拆接入 + 删文件：
+
+1. **先拆接入**：移除 agent 配置里指向本仓的 hook、把写包装器里的门判定调用摘掉、取消夜跑审计的定时任务——否则入口还在调用已删的门，会把正常操作全拦下。
+2. **清环境变量**：取消 `GATES_HOME`、`GATES_CONFIG`、`GATES_REGISTRY`、`SWARM_BRIEF_CHECK`、`GH_WRAPPER`、`GH_ALLOW_BARE_REF`、`GH_GATE_BYPASS_REASON`、`GATE_RULE_LEDGER` 的设置（shell profile、CI 配置、agent 配置里都查一遍）。
+3. **处理状态与配置**：状态目录（默认 `~/.gates-for-agents`，含绕过审计日志、快照、账本、等齐状态）与仓库根 `config.json`、`registry.json` 先归档再删——审计日志是事后追责的证据，删了不可恢复；确认不需要了再整目录删除。
+4. **删仓库副本**：删除 clone 目录即完成卸载，没有残留进程。
+
+回滚到旧版本：门是纯文件、无数据库迁移，直接切回旧版代码（`git checkout <旧版本>` 或换回旧副本）即可；新增的配置键都是可选键，旧版不读、忽略无害；必填键与状态文件格式在同一大版本内保持兼容。回滚后先跑 `python3 run-tests.py` 确认全绿，再恢复 hook/包装器接入。
 
 ## 贡献规矩
 
