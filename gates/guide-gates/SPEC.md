@@ -23,7 +23,7 @@ python3 gates/guide-gates/gate.py memory-gate MEMORY.md candidates.md
 
 ## 退出码
 
-0 通过；1 有未登记行/压缩达 8 次/台账缺字段/记忆新增未登记；未知子命令退出 2。无参数会抛异常以非 0 退出。
+0 通过；1 有未登记行/压缩达 8 次/台账缺字段/记忆新增未登记；未知子命令退出 2。无参数打印用法以 exit 2 退出。
 
 ## 边界
 
