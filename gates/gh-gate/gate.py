@@ -360,10 +360,214 @@ def _original_block_hash(body):
     return None
 
 
-def _evidence_verdict(ev, pr_author, head, fetch=None):
+
+def _original_blocks(body):
+    """全部哈希重算对得上的非空原话块 [(hash, inner)]。"""
+    if not isinstance(body, str):
+        return []
+    out = []
+    for m in _ORIGINAL_BLOCK.finditer(body):
+        inner = m.group(2)
+        if not inner.strip():
+            continue
+        for cand in (inner, inner + "\n"):
+            if hashlib.sha256(cand.encode()).hexdigest() == m.group(1):
+                out.append((m.group(1), inner))
+                break
+    return out
+
+
+# 绑定子句否定标记：绑定出现在否定语境（与 X 无关/已撤回/搁置…）
+# 不算关联当前仓/PR（AUDIT3 B-01 残余）。
+_BIND_NEGATED = re.compile(
+    r"无关|并非|不是本|不是该|不审|未审|已撤回|撤回|搁置|不在本条|"
+    r"不在此条|不要审|别审")
+_REPO_TOKEN = re.compile(
+    r"(?<![\w.\-/])([A-Za-z][\w.\-]*/[A-Za-z0-9][\w.\-]*)"
+    r"(?![\w\-/])(?!\.[\w\-])")
+
+
+def _clause_around(text, start, end):
+    """取 [start,end) 所在子句（以 ，；;。\n 为界）。"""
+    lo = max(text.rfind(c, 0, start) for c in "，,；;。\n") + 1
+    cuts = [text.find(c, end) for c in "，,；;。\n"]
+    cuts = [c for c in cuts if c != -1]
+    hi = min(cuts) if cuts else len(text)
+    return text[lo:hi]
+
+
+def _repo_pr_bound(text, repo, number, blackboard=None):
+    """文本是否把当前仓全称 owner/repo 与当前 PR 号绑定在一起
+    （B-01 复核 + AUDIT3 残余）：认 owner/repo#N、
+    github.com/owner/repo/pull/N、owner/repo/pull/N、同行或下一行
+    「owner/repo … PR #N / 单号 N / #N」（号也可写在仓名前同行）。
+    边界：foo/owner/repo#7（仓名前还有路径段）、
+    evilgithub.com/owner/repo/pull/7（假域名）不算；仓名子串、
+    号前缀（#70 冒充 #7）不算。串扰：PR 号与仓名之间隔着另一个
+    仓名 token、子句分隔（；。）、或否定标记（搁置/无关/撤回…）
+    时，该 PR 号不归当前仓（other/x PR #7 不能拼到 owner/repo 上）。
+    绑定本身处在否定子句（与 owner/repo#7 无关）不算。
+    黑板评论链接本身先剥掉，不拿黑板单号冒充当前 PR 号。"""
+    if not isinstance(text, str) or not isinstance(repo, str) \
+            or "/" not in repo:
+        return False
+    if isinstance(number, str) and number.isdigit():
+        number = int(number)
+    if not isinstance(number, int) or isinstance(number, bool) \
+            or number <= 0:
+        return False
+    if blackboard:
+        text = re.sub(
+            r"(?<![\w.\-])(?:https?://)?(?:www\.)?github\.com/"
+            + re.escape(blackboard)
+            + r"/(?:issues|pull)/\d+#issuecomment-\d+",
+            "", text, flags=re.I)
+    # 仓名边界：前不得是词字符/点/连字符/斜杠（foo/owner/repo 拒），
+    # 后不得续接仓名字符或路径段（owner/repo-x、owner/repo/pull
+    # 走下面的显式 pull 形态），句末点号放行。
+    repo_re = (r"(?<![\w.\-/])" + re.escape(repo)
+               + r"(?![\w\-/])(?!\.[\w\-])")
+    direct = [
+        re.compile(repo_re + r"\s*#\s*" + str(number) + r"(?!\d)", re.I),
+        re.compile(r"(?<![\w.\-])(?:www\.)?github\.com/"
+                   + re.escape(repo) + r"/(?:pull|issues)/"
+                   + str(number) + r"(?!\d)", re.I),
+        re.compile(r"(?<![\w.\-/])" + re.escape(repo)
+                   + r"/(?:pull|issues)/" + str(number) + r"(?!\d)",
+                   re.I),
+    ]
+    for pat in direct:
+        for m in pat.finditer(text):
+            if not _BIND_NEGATED.search(
+                    _clause_around(text, m.start(), m.end())):
+                return True
+    pr_ref = re.compile(
+        r"(?<![\w/.\-])#\s*" + str(number) + r"(?!\d)"
+        r"|(?<![A-Za-z])(?:PR|pull\s+request|单号|编号)\s*(?:号)?"
+        r"\s*[:：]?\s*#?\s*" + str(number) + r"(?!\d)", re.I)
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        for rm in re.finditer(repo_re, line, re.I):
+            if _BIND_NEGATED.search(
+                    _clause_around(line, rm.start(), rm.end())):
+                continue  # 仓名处在否定子句（与 X 无关/已搁置…）
+            # 号在仓名之后：同行子句内或下一行，且中间无他仓 token、
+            # 无子句分隔（；。）、无否定标记
+            segments = [line[rm.end():]]
+            if i + 1 < len(lines) and not re.search(
+                    r"[；;。]", line[rm.end():]):
+                segments.append(lines[i + 1])
+            for seg in segments:
+                seg = re.split(r"[；;。]", seg, maxsplit=1)[0]
+                for pm in pr_ref.finditer(seg):
+                    between = seg[:pm.start()]
+                    if _REPO_TOKEN.search(between):
+                        continue  # 号归中间那个仓，不归当前仓
+                    if _BIND_NEGATED.search(between):
+                        continue
+                    if _BIND_NEGATED.search(_clause_around(
+                            seg, pm.start(), pm.end())):
+                        continue
+                    return True
+            # 号在仓名之前同行（PR #7（owner/repo）形态）
+            before = re.split(r"[；;。]", line[:rm.start()])[-1]
+            for pm in pr_ref.finditer(before):
+                between = before[pm.end():]
+                if _REPO_TOKEN.search(between):
+                    continue
+                if _BIND_NEGATED.search(between):
+                    continue
+                return True
+    return False
+
+
+def _conflicting_binding(text, repo, number, blackboard=None):
+    """文本内是否声明了指向其它仓/PR 的绑定（AUDIT3 B-01 残余：
+    原话块内已声明他仓/错号时，黑板头绑定不得覆盖放行）。
+    认 owner/repo#N（含 foo/owner/repo#N 三段形态）、
+    github 形态 URL /pull|issues/N（假域名 evilgithub.com 同算
+    冲突）、同子句「other/repo … PR #N/单号 N」，含跨行形态
+    「other/repo\nPR #N/单号 N」（与 _repo_pr_bound 的跨行绑定
+    同口径，AUDIT4 残余）。与当前仓/PR 一致的不算冲突；
+    只提仓名不带号不算。"""
+    if not isinstance(text, str) or not isinstance(repo, str):
+        return False
+    if isinstance(number, str) and number.isdigit():
+        number = int(number)
+    cur = (repo.lower(), number)
+    if blackboard:
+        text = re.sub(
+            r"(?<![\w.\-])(?:https?://)?(?:www\.)?github\.com/"
+            + re.escape(blackboard)
+            + r"/(?:issues|pull)/\d+#issuecomment-\d+",
+            "", text, flags=re.I)
+    for m in re.finditer(
+            r"(?<![\w.\-/])([\w.\-]+(?:/[\w.\-]+)+)\s*#\s*(\d+)"
+            r"(?!\d)", text):
+        # 黑板仓引用是出处不是审查对象（当前仓就是黑板仓时除外）
+        if m.group(1).lower() == (blackboard or "").lower() \
+                and cur[0] != (blackboard or "").lower():
+            continue
+        if (m.group(1).lower(), int(m.group(2))) != cur:
+            return True
+    for m in re.finditer(
+            r"([\w.\-]*github\.com)/([\w.\-]+/[\w.\-]+)"
+            r"/(?:pull|issues)/(\d+)(?!\d)", text, re.I):
+        host = m.group(1).lower()
+        if host not in ("github.com", "www.github.com"):
+            return True  # 假域名链接冒充当前仓/PR
+        if m.group(2).lower() == (blackboard or "").lower() \
+                and cur[0] != (blackboard or "").lower():
+            continue
+        if (m.group(2).lower(), int(m.group(3))) != cur:
+            return True
+    pr_any = re.compile(
+        r"(?<![A-Za-z])(?:PR|pull\s+request|单号|编号)\s*(?:号)?"
+        r"\s*[:：]?\s*#?\s*(\d+)(?!\d)", re.I)
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        for rm in _REPO_TOKEN.finditer(line):
+            # 号在仓名之后：同行子句内或下一行（跨行绑定同口径），
+            # 中间隔着另一个仓名 token 时号归那个仓，不归本仓名；
+            # 仓名所在行已句号收尾的，下一行的号不归本仓名
+            segments = [line[rm.end():]]
+            if i + 1 < len(lines) and not re.search(
+                    r"[；;。]", line[rm.end():]):
+                segments.append(lines[i + 1])
+            for seg in segments:
+                seg = re.split(r"[；;。]", seg, maxsplit=1)[0]
+                pm = pr_any.search(seg)
+                if pm and not _REPO_TOKEN.search(seg[:pm.start()]):
+                    if rm.group(1).lower() == (blackboard or "").lower() \
+                            and cur[0] != (blackboard or "").lower():
+                        continue
+                    if (rm.group(1).lower(), int(pm.group(1))) != cur:
+                        return True
+    return False
+
+
+def _board_header_bound(cbody, repo, number, blackboard=None):
+    """黑板评论头绑定（AUDIT3 B-01 残余：评论级 board_bound 改
+    块级）：只认首段/成员头附近——首个原话块之前的前 5 个非空行
+    内的当前仓/PR 绑定；块后/文末/其它段落的绑定不解锁任何块。
+    头部同时声明他仓绑定冲突时不算（顺带提及当前仓不解锁）。"""
+    if not isinstance(cbody, str):
+        return False
+    head = cbody.split("<!-- original-begin", 1)[0]
+    lines = [ln for ln in head.splitlines() if ln.strip()][:5]
+    header = "\n".join(lines)
+    if _conflicting_binding(header, repo, number, blackboard):
+        return False
+    return _repo_pr_bound(header, repo, number, blackboard)
+
+
+def _evidence_verdict(ev, pr_author, head, fetch=None, repo=None,
+                      number=None):
     """只认自家账号贴出的成员原话（自贴头 [成员] 或代贴头），陌生账号不算；
     审查成员不得是 PR 作者本人；完整 head；原话块哈希重算；裁决锚定字段；
-    黑板评论链接取回核同一哈希原话块。"""
+    黑板评论链接取回核同一哈希原话块。块级仓/PR 绑定：原话块内须绑
+    当前仓全称+PR 号，或黑板评论头绑定且块内无他仓冲突（含跨行
+    「other/repo\nPR #N」形态），防原话块跨仓/跨 PR 复用。"""
     cfg = _cfg()
     body = ev.get("body") or ""
     author = ev.get("author") or ""
@@ -388,9 +592,9 @@ def _evidence_verdict(ev, pr_author, head, fetch=None):
                 return None  # 审查成员绑定的就是作者账号：自写自审
         elif reviewer.lower() == pr_author.lower():
             return None  # 未绑定且同名：自写自审不算独立审查
-    block_hash = _original_block_hash(body)
-    if not block_hash:
-        return None  # 证据须含原话块且哈希重算对得上，防自贴伪造
+    blocks = _original_blocks(body)
+    if not blocks:
+        return None  # 证据须含非空原话块且哈希重算对得上，防自贴伪造
     blackboard = _blackboard_repo(cfg)
     link = re.search(r"github\.com/" + re.escape(blackboard) +
                      r"/(?:issues|pull)/\d+#issuecomment-(\d+)", body, re.I)
@@ -405,14 +609,27 @@ def _evidence_verdict(ev, pr_author, head, fetch=None):
     ok, _ = _publisher_ok({"author": cauthor, "body": cbody}, cfg)
     if not ok:
         return None  # 黑板评论发布账号不是登记作者或获准代贴者
-    if _original_block_hash(cbody) != block_hash:
-        return None  # 黑板上没有同一哈希且重算对得上的原话块
-    hits = re.findall(r"裁决[：:]\s*(PASS\+NOTES|PASS|FAIL)\b", body)
-    if not hits:
-        hits = re.findall(r"(?m)^\s*(PASS\+NOTES|PASS|FAIL)\b", body)
+    board_hashes = {h for h, _inner in _original_blocks(cbody)}
+    board_bound = _board_header_bound(cbody, repo, number, blackboard)
+    head_re = re.compile(
+        r"(?<![0-9A-Za-z])" + re.escape(head) + r"[0-9a-fA-F]*"
+        r"(?![0-9A-Za-z])", re.I)
+    hits = []
+    for block_hash, inner in blocks:
+        if block_hash not in board_hashes or not head_re.search(inner):
+            continue
+        if not _repo_pr_bound(inner, repo, number, blackboard) and not (
+                board_bound and not _conflicting_binding(
+                    inner, repo, number, blackboard)):
+            continue  # 块级绑定：块内绑当前仓/PR，或黑板头绑定且
+            # 块内无他仓冲突；评论其它位置的绑定不解锁本块
+        found = re.findall(r"裁决[：:]\s*(PASS\+NOTES|PASS|FAIL)\b", inner)
+        if not found:
+            found = re.findall(r"(?m)^\s*(PASS\+NOTES|PASS|FAIL)\b", inner)
+        hits.extend(found)
     if not hits:
         return None
-    return "FAIL" if "FAIL" in hits else "PASS"  # 同 body 多裁决 FAIL 优先
+    return "FAIL" if "FAIL" in hits else "PASS"  # 多块/多裁决 FAIL 优先
 
 
 def merge_decision(pr, files, evidence, tier, fetch=None):
@@ -425,9 +642,23 @@ def merge_decision(pr, files, evidence, tier, fetch=None):
     head = pr.get("head_sha") or ""
     if len(head) < 7:
         return False, "拦：拿不到 PR head，无法绑定独立审查结论"
+    repo = pr.get("repo")
+    number = pr.get("number", pr.get("pr_number"))
+    if not isinstance(repo, str) or "/" not in repo or not (
+            (isinstance(number, int) and not isinstance(number, bool)
+             and number > 0)
+            or (isinstance(number, str) and number.isdigit()
+                and int(number) > 0)):
+        return False, ("拦：拿不到当前仓全称/PR 号，无法核原话块"
+                       "关联当前仓/PR，fail-closed")
     verdict = None
-    for ev in sorted(evidence, key=lambda e: e.get('created_at') or ''):
-        v = _evidence_verdict(ev, pr.get("author") or "", head, fetch)
+    for ev in sorted(evidence or [],
+                     key=lambda e: (e.get('created_at') or '')
+                     if isinstance(e, dict) else ''):
+        if not isinstance(ev, dict):
+            continue
+        v = _evidence_verdict(ev, pr.get("author") or "", head, fetch,
+                              repo, number)
         if v:
             verdict = v
     if verdict == "PASS":
@@ -626,7 +857,8 @@ def gate_write(method, path, payload, fetch):
                      for r in reviews if isinstance(r, dict)]
         allow, reason = merge_decision(
             {"author": (pr.get("user") or {}).get("login"),
-             "head_sha": (pr.get("head") or {}).get("sha"), "repo": repo},
+             "head_sha": (pr.get("head") or {}).get("sha"), "repo": repo,
+             "number": int(num)},
             [f.get("filename", "") for f in files if isinstance(f, dict)],
             evidence, tier_of(repo, cfg), fetch)
         if allow:
