@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""rule-ledger-gate: 规则加一删一 + 墓碑降级门（the owner 2026-12-24 批准）。
+"""rule-ledger-gate: 规则加一删一 + 墓碑降级门。
 
 设计借鉴 25ch vm 板规则降级帖，未经上游实测，我们自己量：
 - 台账 ~/.gates-for-agents/rule-ledger.md，基线 2026-12-24；
   基线前日期的 [add] 不要求配对，基线当日及之后要求
 - 每条须配对的 [add] 须有「配对降级：<规则名>」且与某条 [demote]
   条目名全等（子串不算），配对一对一：一条 demote 最多配一条 add，
-  复用违规；add 与配对同名自配违规。或有豁免字段：须含独立词 the owner
-  （the ownernardo、不是the owner 等子串不算）、合法且不在未来的日期（北京时间）、
+  复用违规；add 与配对同名自配违规。或有豁免字段：须含独立词 owner_word（config.json 配置，默认 owner；
+  ownernardo、不是owner 等子串不算，词形随配置）、合法且不在未来的日期（北京时间）、
   引号原话且原话有可见内容；豁免字段（原话之外）含否定词
   （没有/不是/无/未/拒绝/否决/不批准/没批准/不予）违规，
-  「没有the owner批准」类否定语义不许冒充豁免（2026-12-24 复审 N1）
+  「没有<owner_word>批准」类否定语义不许冒充豁免
 - 规范条目格式：行首（可缩进）「- [add] YYYY-MM-DD …」或
   「- [demote] YYYY-MM-DD …」。凡行内出现 [add]/[demote] 标记而
   不合规范格式（* [add]、-\\t[add]、-  [add]、> - [add]、1. [add]、
@@ -42,7 +42,29 @@ BASELINE = date(2026, 12, 24)
 ENTRY = re.compile(r"^- \[(add|demote)\]\s+(\d{4}-\d{2}-\d{2})\s+(.+)$")
 ANY_ENTRY = re.compile(r"^- \[")
 TOMBSTONE = ("防什么", "最后拦住", "降到", "恢复信号", "观察场面")
-OWNER_WORD = re.compile(r"(?<![A-Za-z非不是没未])the owner(?![A-Za-z])")
+def owner_word():
+    """豁免魔法词从 config.json 的 owner_word 读，缺省 "owner"。
+    配置文件不存在时用缺省；配置文件存在但损坏则 fail-closed 报错。"""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    mod = sys.modules.get("config")
+    if mod is None or getattr(mod, "ROOT", None) != root:
+        spec = importlib.util.spec_from_file_location(
+            "config", os.path.join(root, "config.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["config"] = mod
+        spec.loader.exec_module(mod)
+    if not os.path.isfile(mod.config_path()):
+        return "owner"
+    return str(mod.load().get("owner_word") or "owner")
+
+
+OW = owner_word()
+OWNER_WORD = re.compile(
+    r"(?<![A-Za-z非不是没未])" + re.escape(OW) + r"(?![A-Za-z])")
 QUOTED = re.compile(r"「([^」]*)」|“([^”]*)”|\"([^\"]*)\"")
 DATE_IN_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
 # N1: 豁免字段否定语义。原话引号内不查（原话可含「未」等字），
@@ -144,7 +166,7 @@ def check_text(text, source):
             dates = DATE_IN_TEXT.findall(exemption)
             if not OWNER_WORD.search(exemption):
                 violations.append(
-                    f"{source}:{lineno} 豁免字段须含独立词 the owner，实得 {exemption!r}")
+                    f"{source}:{lineno} 豁免字段须含独立词 {OW}，实得 {exemption!r}")
             # N1: 否定语义不许冒充豁免（引号原话内不查）
             outside_quotes = QUOTED.sub("", exemption)
             neg = NEGATION.search(outside_quotes)
@@ -180,7 +202,7 @@ def check_text(text, source):
                     "条目名无全等（子串不算）")
         else:
             violations.append(
-                f"{source}:{lineno} add 无配对降级也无 the owner 豁免（加一删一）")
+                f"{source}:{lineno} add 无配对降级也无 {OW} 豁免（加一删一）")
     counts = {"add": len(adds), "demote": len(demotes)}
     return violations, counts
 
@@ -207,13 +229,13 @@ GOOD = """# 台账
 ```text
 - [add] 2026-12-25 示例不计 | 无配对
 ```
-- [add] 2026-12-24 五条新门禁 | 豁免：the owner 2026-12-24「五条全落成门」
+- [add] 2026-12-24 五条新门禁 | 豁免：__OWNER__ 2026-12-24「五条全落成门」
 - [demote] 2026-12-25 旧规则甲 | 防什么：漏报 | 最后拦住：2026-12-20 一次 | 降到：索引层 | 恢复信号：同类逃逸再现 | 观察场面：10
 - [add] 2026-12-25 新规则乙 | 配对降级：旧规则甲
 """
 BAD_CASES = [
     ("add 无配对无豁免", "- [add] 2026-12-25 新规则\n"),
-    ("豁免缺 the owner 日期", "- [add] 2026-12-25 新规则 | 豁免：老板点头\n"),
+    ("豁免缺 __OWNER__ 日期", "- [add] 2026-12-25 新规则 | 豁免：老板点头\n"),
     ("配对降级找不到",
      "- [add] 2026-12-25 新规则 | 配对降级：不存在的旧规则\n"),
     ("demote 缺墓碑字段",
@@ -237,16 +259,16 @@ BAD_CASES = [
      " | 恢复信号：z | 观察场面：10\n"
      "- [add] 2026-12-25 新规则乙 | 配对降级：新规则乙\n"),
     # B8: 豁免独立词/合法日期/引号原话；墓碑分段；观察场面
-    ("豁免 the ownernardo 不是独立词 the owner",
-     "- [add] 2026-12-25 新规则 | 豁免：the ownernardo 2026-12-24「原话」\n"),
-    ("豁免 不是the owner 不是独立词",
-     "- [add] 2026-12-25 新规则 | 豁免：不是the owner批准 2026-12-24「原话」\n"),
+    ("豁免 __OWNER__nardo 不是独立词 __OWNER__",
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__nardo 2026-12-24「原话」\n"),
+    ("豁免 不是__OWNER__ 不是独立词",
+     "- [add] 2026-12-25 新规则 | 豁免：不是__OWNER__批准 2026-12-24「原话」\n"),
     ("豁免日期非法",
-     "- [add] 2026-12-25 新规则 | 豁免：the owner 2026-99-99「原话」\n"),
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2026-99-99「原话」\n"),
     ("豁免无引号原话",
-     "- [add] 2026-12-25 新规则 | 豁免：the owner 2026-12-25 点头了\n"),
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2026-12-25 点头了\n"),
     ("条目日期非法",
-     "- [add] 2026-99-99 新规则 | 豁免：the owner 2026-12-24「原话」\n"),
+     "- [add] 2026-99-99 新规则 | 豁免：__OWNER__ 2026-12-24「原话」\n"),
     ("墓碑两字段串一段",
      "- [demote] 2026-12-25 旧规则 | 防什么：x 最后拦住：y | 降到：索引层"
      " | 恢复信号：z | 观察场面：10\n"),
@@ -261,22 +283,22 @@ BAD_CASES = [
     ("未闭合代码块后 add 照常计数",
      "```text\n- [add] 2026-12-25 新规则\n"),
     # N1: 豁免否定语义 / 未来日期 / 原话无可见内容
-    ("豁免 没有the owner批准",
-     "- [add] 2026-12-25 新规则 | 豁免：没有the owner批准 2026-12-24「原话」\n"),
-    ("豁免 不是由the owner批准",
-     "- [add] 2026-12-25 新规则 | 豁免：不是由the owner批准 2026-12-24「原话」\n"),
-    ("豁免 无the owner批准",
-     "- [add] 2026-12-25 新规则 | 豁免：无the owner批准 2026-12-24「原话」\n"),
-    ("豁免 未获the owner批准",
-     "- [add] 2026-12-25 新规则 | 豁免：未获the owner批准 2026-12-24「原话」\n"),
-    ("豁免 the owner未批准",
-     "- [add] 2026-12-25 新规则 | 豁免：the owner未批准 2026-12-24「原话」\n"),
-    ("豁免 the owner拒绝",
-     "- [add] 2026-12-25 新规则 | 豁免：the owner拒绝 2026-12-24「原话」\n"),
+    ("豁免 没有__OWNER__批准",
+     "- [add] 2026-12-25 新规则 | 豁免：没有__OWNER__批准 2026-12-24「原话」\n"),
+    ("豁免 不是由__OWNER__批准",
+     "- [add] 2026-12-25 新规则 | 豁免：不是由__OWNER__批准 2026-12-24「原话」\n"),
+    ("豁免 无__OWNER__批准",
+     "- [add] 2026-12-25 新规则 | 豁免：无__OWNER__批准 2026-12-24「原话」\n"),
+    ("豁免 未获__OWNER__批准",
+     "- [add] 2026-12-25 新规则 | 豁免：未获__OWNER__批准 2026-12-24「原话」\n"),
+    ("豁免 __OWNER__未批准",
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__未批准 2026-12-24「原话」\n"),
+    ("豁免 __OWNER__拒绝",
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__拒绝 2026-12-24「原话」\n"),
     ("豁免日期在未来",
-     "- [add] 2026-12-25 新规则 | 豁免：the owner 2999-01-01「原话」\n"),
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2999-01-01「原话」\n"),
     ("豁免原话只有空格",
-     "- [add] 2026-12-25 新规则 | 豁免：the owner 2026-12-24「 」\n"),
+     "- [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2026-12-24「 」\n"),
     # N2: 条目隐形变体一律格式违规
     ("星号列表 add 隐形", "* [add] 2026-12-25 新规则\n"),
     ("制表符 add 隐形", "-\t[add] 2026-12-25 新规则\n"),
@@ -288,7 +310,7 @@ BAD_CASES = [
 GOOD_CASES = [
     ("基线前 add 不要求配对", "- [add] 2026-12-20 基线前旧规则\n"),
     ("缩进合法条目计数通过",
-     "  - [add] 2026-12-25 新规则 | 豁免：the owner 2026-12-24「原话」\n"),
+     "  - [add] 2026-12-25 新规则 | 豁免：__OWNER__ 2026-12-24「原话」\n"),
 ]
 
 
@@ -296,19 +318,21 @@ def self_test():
     fails = 0
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "ledger.md"
-        p.write_text(GOOD, encoding="utf-8")
+        p.write_text(GOOD.replace("__OWNER__", OW), encoding="utf-8")
         code = run([str(p)])
         ok = code == 0
         fails += 0 if ok else 1
         print(f"{'PASS' if ok else 'FAIL'} 好样本: want exit 0, got {code}")
         for name, text in BAD_CASES:
-            p.write_text(text, encoding="utf-8")
+            name = name.replace("__OWNER__", OW)
+            p.write_text(text.replace("__OWNER__", OW), encoding="utf-8")
             code = run([str(p)])
             ok = code == 1
             fails += 0 if ok else 1
             print(f"{'PASS' if ok else 'FAIL'} {name}: want exit 1, got {code}")
         for name, text in GOOD_CASES:
-            p.write_text(text, encoding="utf-8")
+            name = name.replace("__OWNER__", OW)
+            p.write_text(text.replace("__OWNER__", OW), encoding="utf-8")
             code = run([str(p)])
             ok = code == 0
             fails += 0 if ok else 1
@@ -320,6 +344,9 @@ def self_test():
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args in (["--help"], ["-h"]):
+        print(__doc__)
+        sys.exit(0)
     if args == ["--self-test"]:
         sys.exit(self_test())
     if any(a.startswith("-") for a in args):
