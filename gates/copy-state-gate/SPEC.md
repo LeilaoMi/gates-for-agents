@@ -4,7 +4,7 @@
 
 ## 防什么
 
-抄录/摘要副本只抄正文、不带来源与状态，原状态过期后副本继续以「正确」的脸被引用。副本须带一行标记：`〔副本 来源：<出处> 日期：YYYY-MM-DD 状态：<现行/暂定/未决>〕`。三字段齐全且不重复，状态只认白名单，日期须合法且不在未来，状态为现行且超过 90 天判违规（过期副本应降未决或删除）。
+抄录/摘要副本只抄正文、不带来源与状态，原状态过期后副本继续以「正确」的脸被引用。副本须带一行标记：`〔副本 来源：<出处> 日期：YYYY-MM-DD 状态：<现行/暂定/未决>〕`。三字段齐全且不重复，状态只认白名单，日期须合法且不在未来，状态为现行且超过阈值（默认 90 天）判违规（过期副本应降未决或删除）。
 
 ## 触发
 
@@ -28,4 +28,4 @@ python3 gates/copy-state-gate/gate.py --self-test
 
 ## 配置键
 
-无环境变量。默认扫描文件在 `gate.py` 的 `DEFAULT_FILES`（`~/AGENTS.md`、`~/MEMORY.md`、`~/TOOLS.md`）；现行年龄阈值常量 `MAX_CURRENT_AGE_DAYS=90`，改阈值改常量并注明理由。
+`config.json` 可选键（缺配置文件用默认值，文件损坏 fail-closed）：`timezone`（默认 `Asia/Shanghai`，日期口径）、`copy_state_max_current_age_days`（默认 90）、`copy_state_files`（默认 `~/AGENTS.md`、`~/MEMORY.md`、`~/TOOLS.md`）。
