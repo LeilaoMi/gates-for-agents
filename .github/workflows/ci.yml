@@ -8,4 +8,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python3 run-tests.py
+      # run-tests.py 跑各门 test_gate.py，并对 --help 声明支持的门
+      # 一并跑 --self-test；无 config.json 时自动用 config.example.json
+      - name: run gate tests (incl. --self-test)
+        run: python3 run-tests.py
