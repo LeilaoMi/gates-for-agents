@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""吸收 muse-self-guide 四条为机械门（the owner 2026-12-24 定：进门禁不进文档）。
+"""吸收 muse-self-guide 四条为机械门（进门禁不进文档）。
 1 slim-audit  瘦身必带审计：旧版每条非空行须在新版有落点，或在审计文件里逐条登记删除理由
 2 compaction  压缩轮换台账：5 次预警、8 次必须换聊；check 时超阈值 exit 1
 3 cap-ledger  能力台账：cap 版本进位须批准+落地+实测三字段齐全，版本单调
-4 memory-gate 记忆候选先审后升：MEMORY.md 新增行须在候选台账有 the owner 原话来源登记
+4 memory-gate 记忆候选先审后升：MEMORY.md 新增行须在候选台账有 owner 原话来源登记（owner_word 见 config.json）
 """
-import hashlib, json, re, sys
+import hashlib, json, os, re, sys
 from pathlib import Path
 HOME = Path.home()
 STATE = __import__("pathlib").Path(os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")))/"guide-gates-state.json"
@@ -27,7 +27,7 @@ def compaction(cmd, chat=None, count=None):
     ledger = st.setdefault("compaction", {})
     if cmd == "record":
         ledger[chat] = {"count": int(count)}
-        STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
+        STATE.parent.mkdir(parents=True, exist_ok=True); STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
         print(chat, count); return 0
     bad = 0
     for name, v in ledger.items():
@@ -65,12 +65,24 @@ def memory_snapshot(memory):
     lines = [l for l in Path(memory).read_text().splitlines() if norm(l)]
     st = json.loads(STATE.read_text()) if STATE.exists() else {}
     st["memory_known_hashes"] = [hashlib.sha256(norm(l).encode()).hexdigest() for l in lines]
-    STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
+    STATE.parent.mkdir(parents=True, exist_ok=True); STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
     print(f"已快照 MEMORY {len(lines)} 行（基线，之后新增须登记候选来源）")
     return 0
 
+USAGE = """用法：
+  gate.py slim-audit <old> <new> [audit]
+  gate.py compaction record <chat> <count> | gate.py compaction check
+  gate.py cap-ledger <file>
+  gate.py memory-gate <MEMORY.md> <candidates>
+  gate.py memory-snapshot <MEMORY.md>
+  gate.py --help"""
+
 if __name__ == "__main__":
     a = sys.argv[1:]
+    if a in (["--help"], ["-h"]):
+        print(USAGE); print(__doc__); sys.exit(0)
+    if not a:
+        print(USAGE, file=sys.stderr); sys.exit(2)
     if a[0] == "slim-audit": sys.exit(slim_audit(a[1], a[2], a[3] if len(a) > 3 else None))
     if a[0] == "compaction": sys.exit(compaction(a[1], a[2] if len(a) > 2 else None, a[3] if len(a) > 3 else None))
     if a[0] == "cap-ledger": sys.exit(cap_ledger(a[1]))
