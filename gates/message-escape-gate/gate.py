@@ -17,7 +17,7 @@ import sys
 CLAIM = re.compile(r"已完成|已验证|已部署|已生效|已同步|已结案|结案了|已落地|已接通|验证通过|实测通过")
 EVIDENCE = re.compile(
     # GitHub 链接段长有界，避免长 URL 上 \S+ 回溯
-    r"读回|实测[:：]?\s*\d|exit=\d|http=\d|字节|"
+    r"读回|实测[:：]?[ \t]{0,4}\d|exit=\d|http=\d|字节|"
     r"https?://github\.com/[^\s/]{1,100}/[^\s/]{1,100}/(?:pull|issues)/\d+|"
     r"PR ?#\d|commit [0-9a-f]{7}|0 违规|"
     r"\d+\s*\+\s*\d+\s*=\s*\d+|sha256|哈希|丢包率?\s*\d")
