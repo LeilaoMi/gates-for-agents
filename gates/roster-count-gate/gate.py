@@ -67,8 +67,8 @@ def main(argv=None):
             lines = f.readlines()
         for i, line in enumerate(lines, 1):
             if re.search(r"历史口径|旧口径|当时为|原为|曾为", line) or \
-                    re.match(r"[ \t]{0,8}-?[ \t]{0,8}20\d\d-\d\d-\d\d", line) or \
-                    re.search(r"（20\d\d-\d\d-\d\d[^）]{0,64}）[ \t]{0,8}$",
+                    re.match(r"[ \t\u3000]{0,16}-?[ \t\u3000]{0,16}20\d\d-\d\d-\d\d", line) or \
+                    re.search(r"（20\d\d-\d\d-\d\d[^）]{0,256}）[ \t\u3000]{0,16}$",
                               line.strip()) and "现行" not in line:
                 continue  # 明示历史语境才豁免，带日期不豁免
             for m in MEMBER_RE.finditer(line):
