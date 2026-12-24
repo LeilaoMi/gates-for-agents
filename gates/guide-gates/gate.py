@@ -3,7 +3,7 @@
 1 slim-audit  瘦身必带审计：旧版每条非空行须在新版有落点，或在审计文件里逐条登记删除理由
 2 compaction  压缩轮换台账：5 次预警、8 次必须换聊；check 时超阈值 exit 1
 3 cap-ledger  能力台账：cap 版本进位须批准+落地+实测三字段齐全，版本单调
-4 memory-gate 记忆候选先审后升：MEMORY.md 新增行须在候选台账有 owner 原话来源登记（owner_word 见 config.json）
+4 memory-gate 记忆候选先审后升：MEMORY.md 新增行须在候选台账有 owner 原话来源登记（来源登记在候选台账）
 """
 import hashlib, json, os, re, sys
 from pathlib import Path
