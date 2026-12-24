@@ -56,8 +56,9 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         print("用法: swarm-brief-check.py <简报文件>")
         sys.exit(2)
-    brief = os.path.realpath(sys.argv[1])
-    if not os.path.isfile(brief):
+    base = os.path.realpath(os.getcwd())
+    brief = os.path.realpath(os.path.join(base, sys.argv[1]))
+    if os.path.commonpath([base, brief]) != base or not os.path.isfile(brief):
         print("简报文件不存在或不是普通文件")
         sys.exit(2)
     with open(brief, encoding="utf-8") as f:
