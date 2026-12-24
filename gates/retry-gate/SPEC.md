@@ -4,7 +4,7 @@
 
 ## 防什么
 
-同一命令同参数原样重跑，烧额度烧时间还不换方法。1 小时内同命令（归一化后哈希）第 3 次起拦截；带 `--changed` 说明换了什么变量可放行并记账，但带新变量重试满 3 次同样拦，停下来换路径。
+同一命令同参数原样重跑，烧额度烧时间还不换方法。窗口内（默认 1 小时）同命令（归一化后哈希）第 3 次起拦截；带 `--changed` 说明换了什么变量可放行并记账，但带新变量重试满上限（默认 3 次）同样拦，停下来换路径。
 
 ## 触发
 
@@ -27,4 +27,4 @@ python3 gates/retry-gate/gate.py check "<命令>" --changed "换了什么变量"
 
 ## 配置键
 
-`GATES_HOME`（默认 `~/.gates-for-agents`），账本 `$GATES_HOME/retry-ledger.jsonl`；窗口与上限常量 `WINDOW=3600` 秒、`LIMIT=2`。
+`GATES_HOME`（默认 `~/.gates-for-agents`），账本 `$GATES_HOME/retry-ledger.jsonl`；`config.json` 可选键 `retry_window_seconds`（默认 3600）、`retry_limit`（默认 2）、`retry_changed_limit`（默认 3）；缺配置文件用默认值，文件损坏 fail-closed。
