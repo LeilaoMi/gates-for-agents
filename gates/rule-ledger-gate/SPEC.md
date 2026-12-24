@@ -25,8 +25,8 @@ python3 gates/rule-ledger-gate/gate.py --self-test
 
 ## 边界
 
-豁免里批准人称呼读配置 `owner_word`（缺省 `owner`），换成你自己的批准人称呼再用。闭合代码块内示例不计，未闭合代码块本身违规且其后条目照计。门查台账形式，不查规则本身是否合理。
+豁免里批准人称呼读配置 `owner_word`（必填，缺配置 fail-closed），换成你自己的批准人称呼再用。闭合代码块内示例不计，未闭合代码块本身违规且其后条目照计。门查台账形式，不查规则本身是否合理。
 
 ## 配置键
 
-`GATE_RULE_LEDGER` 指定默认台账路径（缺省当前目录 `rule-ledger.md`）；`config.json` 可选键 `owner_word`；基线日期常量 `BASELINE` 在 `gate.py` 里，换成你的台账基线日。
+`GATE_RULE_LEDGER` 指定默认台账路径（缺省当前目录 `rule-ledger.md`）；`config.json` 必填键 `owner_word`（缺配置 fail-closed）；基线日期常量 `BASELINE` 在 `gate.py` 里，换成你的台账基线日。
