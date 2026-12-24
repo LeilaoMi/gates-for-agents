@@ -75,3 +75,20 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultConfigPath(unittest.TestCase):
+    def test_example_config_paths_resolve(self):
+        # 不注入 SWARM_BRIEF_CHECK/GATES_REGISTRY，走 config.example.json 默认路径
+        root = os.path.dirname(os.path.dirname(HERE))
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("SWARM_BRIEF_CHECK", "GATES_REGISTRY")}
+        env["GATES_CONFIG"] = os.path.join(root, "config.example.json")
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write("标签：x\n"); brief = f.name
+        r = subprocess.run([sys.executable, os.path.join(HERE, "gate.py"),
+                            brief, "--members", "alice"],
+                           capture_output=True, text=True, env=env, cwd="/tmp")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("检查器不存在", r.stderr)
+        self.assertNotIn("注册表读不了", r.stderr)
