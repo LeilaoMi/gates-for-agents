@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""消息逃逸门（the owner 2026-12-24 定）：机械扫the agent发出的消息，数三类逃逸候选。
+"""消息逃逸门（owner 2026-12-24 定）：机械扫 agent发出的消息，数三类逃逸候选。
 
 输入 JSONL，每行 {"ts": "...", "chat": "...", "body": "..."}（夜审从聊天记录导出）。
 查三样：
@@ -39,6 +39,9 @@ def check(msg):
 
 
 def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
