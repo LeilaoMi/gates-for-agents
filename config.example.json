@@ -58,5 +58,8 @@
   "delete_backup_max_age_days": 30,
   "retry_window_seconds": 3600,
   "retry_limit": 2,
-  "retry_changed_limit": 3
+  "retry_changed_limit": 3,
+  "authorized_posters": [
+    "dispatcher-bot"
+  ]
 }
