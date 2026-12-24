@@ -8,7 +8,7 @@
 import hashlib, json, re, sys
 from pathlib import Path
 HOME = Path.home()
-STATE = HOME / "workspace/registry/guide-gates-state.json"
+STATE = __import__("pathlib").Path(os.path.expanduser(os.environ.get("GATES_HOME","~/.gates-for-agents")))/"guide-gates-state.json"
 
 def norm(s): return re.sub(r"\s+", " ", s.strip().lstrip("-*># "))
 
