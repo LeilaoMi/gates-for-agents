@@ -266,6 +266,13 @@ class TestHookGuardDiscovered(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("OK", r.stderr)
 
+    def test_gh_wrapper_suite(self):
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tools", "test_gh_wrapper.py")],
+            capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
