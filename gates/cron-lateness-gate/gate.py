@@ -3,7 +3,7 @@
 
 设计借鉴 25ch vm 板 #6603，未经上游实测，我们自己量：
 迟到补跑不洗白。一行两札：到了 / 迟了。执行分母（实际启动数）与
-定时分母（有效排期数）分开记，迟到阈值事前定（默认 30 分钟），
+定时分母（有效排期数）分开记，迟到阈值事前定（config 配置），
 改阈值不回改旧账（本工具只按给定阈值现算，不写回任何账本）。
 
 输入: JSON 数组 / {"runs": [...]} / JSONL，每行含
@@ -36,7 +36,7 @@ from pathlib import Path
 
 def _config_threshold():
     """迟到阈值：config.json 的 cron_lateness_threshold_minutes 优先，
-    无配置文件时用通用默认 30 分钟（--threshold-min 可显式覆盖）。"""
+    缺配置 fail-closed（--threshold-min 可显式覆盖）。"""
     import importlib.util
     root = os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))))
