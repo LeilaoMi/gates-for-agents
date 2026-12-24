@@ -1,6 +1,13 @@
 """gate-escape-audit 对抗测试：假 GH_WRAPPER 喂合成数据——
 代码 PR 无独立 PASS 计逃逸拦截，纯文档豁免放行，取数失败非零退出
-不报无逃逸。配置/注册表/状态全用临时合成值。"""
+不报无逃逸；五类列表全分页（第二页对象必须被查到），合法 JSON
+非列表、单项非 dict 登记取数失败，覆盖计数分解对账。
+配置/注册表/状态全用临时合成值。
+
+另：run-tests.py 只 glob gates/*/test_gate.py，tools/test_hook_guard.py
+不在发现范围内，故本文件子进程串跑它，使 hook-guard 回归测试能被
+run-tests.py 发现执行（不改 run-tests.py、不另建门目录）。"""
+import importlib.util
 import json
 import os
 import subprocess
@@ -9,28 +16,144 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 
 WRAPPER = '''
-import datetime, json, os, sys
+import datetime, json, os, re, sys
+from urllib.parse import urlparse, parse_qs
 mode = os.environ.get("FAKE_GH_MODE", "escape")
 if mode == "fetch-fail":
     sys.exit(3)
-path = sys.argv[2]
+parsed = urlparse(sys.argv[2])
+path = parsed.path
+page = int(parse_qs(parsed.query).get("page", ["1"])[0])
 now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-if "/pulls?" in path:
-    print(json.dumps([{"number": 7, "merged_at": now,
-                       "user": {"login": "example-agent"},
-                       "head": {"sha": "a" * 40}}]))
-elif path.endswith("/files?per_page=100"):
-    name = "README.md" if mode == "docs-only" else "code.py"
-    print(json.dumps([{"filename": name}]))
-elif "/comments" in path or "/reviews" in path:
-    print(json.dumps([]))
-elif "/issues?" in path:
-    print(json.dumps([]))
+
+def pr(num):
+    return {"number": num, "merged_at": now,
+            "user": {"login": "example-agent"},
+            "head": {"sha": "a" * 40}}
+
+def out(obj):
+    print(json.dumps(obj))
+    sys.exit(0)
+
+if re.search(r"/pulls$", path):
+    if mode == "pulls-nonlist":
+        out({"message": "not a list"})
+    if mode == "pulls-nondict":
+        out(["not-a-dict"])
+    if mode == "cross-page-pulls":
+        out([pr(1000 + i) for i in range(100)] if page == 1 else [pr(999)])
+    if mode == "cross-page-issues":
+        out([])
+    out([pr(7)])
+elif re.search(r"/pulls/\\d+/files$", path):
+    num = int(re.search(r"/pulls/(\\d+)/files$", path).group(1))
+    if mode == "files-nonlist":
+        out({"message": "not a list"})
+    if mode == "files-nondict":
+        out([123])
+    if mode == "files-page2":
+        out([{"filename": f"doc{i}.md"} for i in range(100)]
+            if page == 1 else [{"filename": "code.py"}])
+    name = "README.md" if mode == "docs-only" or num >= 1000 else "code.py"
+    out([{"filename": name}])
+elif re.search(r"/pulls/\\d+/reviews$", path):
+    if mode == "reviews-page2-bad":
+        out([{"user": {"login": "x"}, "body": ""} for _ in range(100)]
+            if page == 1 else ["not-a-dict"])
+    out([])
+elif re.search(r"/issues/\\d+/comments$", path):
+    if mode == "comments-nonlist":
+        out({"message": "not a list"})
+    if mode == "comments-nondict":
+        out([None])
+    if mode == "comments-page2-bad" and "example-public" in path:
+        out([{"user": {"login": "x"}, "body": ""} for _ in range(100)]
+            if page == 1 else ["not-a-dict"])
+    out([])
+elif re.search(r"/issues$", path):
+    if mode == "issues-nonlist":
+        out({"message": "not a list"})
+    if mode == "issues-nondict":
+        out([["not-a-dict"]])
+    if mode == "cross-page-issues":
+        if page == 1:
+            out([{"number": 2000 + i, "closed_at": now,
+                  "pull_request": {"url": "x"}} for i in range(100)])
+        out([{"number": 555, "closed_at": now}])
+    out([])
 else:
-    print(json.dumps([]))
+    out([])
 '''
+
+
+def _load_gate():
+    spec = importlib.util.spec_from_file_location(
+        "gate_escape_audit", os.path.join(HERE, "gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestPaginationUnit(unittest.TestCase):
+    """注入假 fetch 直接测 gh_list 分页口径（不经 wrapper）。"""
+
+    def setUp(self):
+        self.gate = _load_gate()
+        self.gate.FETCH_FAILURES.clear()
+
+    def test_second_page_fetched(self):
+        calls = []
+
+        def fetch(path):
+            calls.append(path)
+            page = int(path.rsplit("&page=", 1)[1])
+            if page == 1:
+                return [{"n": i} for i in range(100)]
+            if page == 2:
+                return [{"n": 100}, {"n": 101}]
+            return []
+
+        items = self.gate.gh_list("/repos/o/r/pulls?state=closed",
+                                  "o/r pulls", fetch=fetch)
+        self.assertEqual(len(items), 102)
+        self.assertEqual(items[-1], {"n": 101})  # 第二页对象在全集里
+        self.assertTrue(all("per_page=100" in c for c in calls))
+        self.assertEqual(self.gate.FETCH_FAILURES, [])
+
+    def test_exact_multiple_then_empty_page(self):
+        pages = {1: [{"n": i} for i in range(100)],
+                 2: [{"n": i} for i in range(100)], 3: []}
+        items = self.gate.gh_list(
+            "/x", "x", fetch=lambda p: pages[int(p.rsplit("=", 1)[1])])
+        self.assertEqual(len(items), 200)
+        self.assertEqual(self.gate.FETCH_FAILURES, [])
+
+    def test_non_list_is_fetch_failure(self):
+        items = self.gate.gh_list("/x", "x comments",
+                                  fetch=lambda p: {"message": "oops"})
+        self.assertIsNone(items)
+        self.assertEqual(len(self.gate.FETCH_FAILURES), 1)
+        self.assertIn("不是列表", self.gate.FETCH_FAILURES[0])
+
+    def test_none_without_reason_still_registered(self):
+        items = self.gate.gh_list("/x", "x", fetch=lambda p: None)
+        self.assertIsNone(items)
+        self.assertEqual(len(self.gate.FETCH_FAILURES), 1)
+
+    def test_page_cap_is_fetch_failure(self):
+        calls = []
+
+        def fetch(path):
+            calls.append(path)
+            return [{"n": i} for i in range(100)]  # 永远满页
+
+        items = self.gate.gh_list("/x", "x", fetch=fetch)
+        self.assertIsNone(items)  # 部分数据不冒充全集
+        self.assertEqual(len(calls), self.gate.MAX_PAGES)
+        self.assertIn("上限", self.gate.FETCH_FAILURES[-1])
 
 
 class T(unittest.TestCase):
@@ -68,16 +191,80 @@ class T(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertIn("逃逸 1 个", r.stdout)
             self.assertIn("ESCAPE exampleowner/example-public#7", r.stdout)
+            self.assertIn("覆盖计数：应查 1 = 已查 1 + 失败 0 + 未覆盖 0",
+                          r.stdout)
             # 纯文档 PR 豁免、无关单逃逸：放行
             r = self.run_audit(d, "docs-only")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("逃逸 0 个", r.stdout)
             self.assertIn("纯文档豁免 1", r.stdout)
-            # 取数失败：退出 2 并明说取数失败处数，不许以 exit 0 报无逃逸
+            self.assertIn("覆盖计数：应查 1 = 已查 1 + 失败 0 + 未覆盖 0",
+                          r.stdout)
+            # 取数失败：退出 2 并明说取数失败处数，不许以 exit 0 报无逃逸；
+            # 列表级失败时应查只是下限，须打印警告
             r = self.run_audit(d, "fetch-fail")
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertIn("取数失败 2 处", r.stdout)
             self.assertIn("FETCH-FAIL", r.stderr)
+            self.assertIn("列表级取数失败 2 处", r.stdout)
+            self.assertIn("真实未覆盖未知", r.stdout)
+
+    def test_cross_page_objects_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            # pulls 第二页的 PR999 必须被查（第一页 100 个纯文档豁免）
+            r = self.run_audit(d, "cross-page-pulls")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("ESCAPE exampleowner/example-public#999", r.stdout)
+            self.assertIn("纯文档豁免 100", r.stdout)
+            self.assertIn("覆盖计数：应查 101 = 已查 101 + 失败 0 + 未覆盖 0",
+                          r.stdout)
+            # files 第二页出现 code.py：不许按第一页纯文档豁免
+            r = self.run_audit(d, "files-page2")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("纯文档豁免 0", r.stdout)
+            self.assertIn("ESCAPE exampleowner/example-public#7", r.stdout)
+            # issues 第二页的黑板关单 555 必须被查
+            r = self.run_audit(d, "cross-page-issues")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("ESCAPE exampleowner/example-swarm#555", r.stdout)
+            self.assertIn("覆盖计数：应查 1 = 已查 1 + 失败 0 + 未覆盖 0",
+                          r.stdout)
+            # comments/reviews 第二页的坏项必须被读到并登记失败
+            for mode, label in (("comments-page2-bad", "comments"),
+                                ("reviews-page2-bad", "reviews")):
+                r = self.run_audit(d, mode)
+                self.assertEqual(r.returncode, 2, mode + r.stdout + r.stderr)
+                self.assertIn(f"{label} 第101项不是 dict", r.stderr)
+                self.assertIn("覆盖计数：应查 1 = 已查 0 + 失败 1 + 未覆盖 0",
+                              r.stdout)
+
+    def test_non_list_and_non_dict_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 合法 JSON 非列表：五类入口逐个登记取数失败、exit 非零
+            for mode in ("pulls-nonlist", "issues-nonlist", "files-nonlist",
+                         "comments-nonlist"):
+                r = self.run_audit(d, mode)
+                self.assertEqual(r.returncode, 2, mode + r.stdout + r.stderr)
+                self.assertIn("不是列表", r.stderr, mode)
+                self.assertIn("FETCH-FAIL", r.stderr, mode)
+            # 单项非 dict：登记失败计入覆盖「失败」，不静默跳过
+            for mode in ("pulls-nondict", "issues-nondict",
+                         "files-nondict", "comments-nondict"):
+                r = self.run_audit(d, mode)
+                self.assertEqual(r.returncode, 2, mode + r.stdout + r.stderr)
+                self.assertIn("不是 dict", r.stderr, mode)
+                self.assertIn("失败 1", r.stdout, mode)
+
+
+class TestHookGuardDiscovered(unittest.TestCase):
+    """串跑 tools/test_hook_guard.py（发现规则见文件头注释）。"""
+
+    def test_hook_guard_suite(self):
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tools", "test_hook_guard.py")],
+            capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stderr)
 
 
 if __name__ == "__main__":
