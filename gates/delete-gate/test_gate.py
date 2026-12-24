@@ -1,5 +1,6 @@
 """delete-gate 对抗测试：无备份拦截，备份后放行，源被改（哈希对不上）
 与空备份重新拦截。状态目录用临时 GATES_HOME。"""
+import importlib.util
 import os
 import subprocess
 import sys
@@ -40,6 +41,18 @@ class T(unittest.TestCase):
             open(empty, "w").close()
             self.assertEqual(cli("backup", empty).returncode, 1)
             self.assertEqual(cli("check", empty).returncode, 1)
+
+    def test_config_max_age(self):
+        spec = importlib.util.spec_from_file_location(
+            "delete_gate", os.path.join(HERE, "gate.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        self.assertEqual(m.max_age_seconds({}), 30 * 86400)
+        self.assertEqual(
+            m.max_age_seconds({"delete_backup_max_age_days": 7}),
+            7 * 86400)
+        with self.assertRaises(SystemExit):
+            m.max_age_seconds({"delete_backup_max_age_days": -1})
 
 
 if __name__ == "__main__":
