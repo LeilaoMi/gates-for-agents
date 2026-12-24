@@ -85,7 +85,9 @@ def _registry_path(cfg=None):
     if os.environ.get("GATES_REGISTRY"):
         return os.environ["GATES_REGISTRY"]
     cfg = cfg or _cfg()
-    return cfg.get("registry_file") or "registry.json"
+    raw = cfg.get("registry_file") or "tools/registry.example.json"
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return raw if os.path.isabs(raw) else os.path.join(root, raw)
 
 
 def _registry_projects(cfg=None):
@@ -418,7 +420,12 @@ def check_dispatch_brief(method, path, payload, fetch=None):
     try:
         import importlib.util
         checker = os.environ.get("SWARM_BRIEF_CHECK") or \
-            cfg.get("brief_check_file") or "swarm-brief-check.py"
+            cfg.get("brief_check_file") or "tools/swarm-brief-check.py"
+        if not os.path.isabs(checker):
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            checker = os.path.join(root, checker)
+        if not os.path.isfile(checker):
+            return f"拦：简报检查器不存在 {checker}，fail-closed 不开单。"
         spec = importlib.util.spec_from_file_location("sbc", checker)
         sbc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sbc)
