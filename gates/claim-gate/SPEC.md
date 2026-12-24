@@ -13,7 +13,7 @@
 ## 输入示例
 
 ```bash
-printf '%s' '{{"claim":{{"subject":"demo","path":"cli","version":"1","scope":"local"}},"report_type":"other","evidence":[],"pending":[]}}' | python3 gates/claim-gate/gate.py
+printf '%s' '{"claim":{"subject":"demo","path":"cli","version":"1","scope":"local"},"report_type":"other","evidence":[],"pending":[]}' | python3 gates/claim-gate/gate.py
 # 输出 claim-gate: L0 ...（无对齐证据）
 python3 gates/claim-gate/gate.py pack.json   # 或从文件读
 ```
