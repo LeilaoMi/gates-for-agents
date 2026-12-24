@@ -15,13 +15,13 @@ import os
 import subprocess
 import sys
 
-sys.path.insert(0, "/home/hatch/workspace/bin")
+sys.path.insert(0, os.environ.get("GATES_BIN","."))
 from gh_gate import merge_decision, close_decision, BYPASS_LOG, REGISTRY
 
 
 def gh(path):
     env = dict(os.environ, GH_PAT_MAX_CHARS="0")
-    r = subprocess.run(["python3", "/home/hatch/workspace/bin/gh-agent.py", "GET", path],
+    r = subprocess.run(["python3", os.environ.get("GH_WRAPPER","gh"), "GET", path],
                        text=True, capture_output=True, env=env)
     if r.returncode != 0:
         return None
