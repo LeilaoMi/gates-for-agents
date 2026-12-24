@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""额度账门（owner 2026-12-24 定）：报额度必须对账本重算，分解对不上不许报。
+"""额度账门：报额度必须对账本重算，分解对不上不许报。
 
 输入 JSON 文件：{"total": 100, "used_parts": {"a": 30, "b": 20},
 "claimed_remaining": 50, "claimed_percent_used": 50}
