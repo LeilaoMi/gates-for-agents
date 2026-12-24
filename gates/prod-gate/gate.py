@@ -13,6 +13,7 @@ CLI：gate.py --help / gate.py check <name>（新鲜 exit 0，否则 exit 1）
 """
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -42,7 +43,7 @@ def _load_gate_config(required=("prod_snapshot_max_age_seconds",)):
 def max_age_seconds():
     value = _load_gate_config()["prod_snapshot_max_age_seconds"]
     if not isinstance(value, (int, float)) or isinstance(value, bool) \
-            or value <= 0:
+            or not math.isfinite(value) or value <= 0:
         raise SystemExit("prod-gate 拦截：prod_snapshot_max_age_seconds "
                          f"须为正数，实得 {value!r}")
     return value
@@ -64,8 +65,11 @@ def _digest(payload):
 
 
 def save_snapshot(name, payload, source=""):
+    path = _path(name)
+    if os.path.lexists(path) and not os.path.isfile(path):
+        raise SystemExit(f"prod-gate 拦截：快照路径不是普通文件 {path}")
     os.makedirs(SNAP_DIR, exist_ok=True)
-    with open(_path(name), "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump({"fetched_at": time.time(), "payload": payload,
                    "source": source, "payload_sha256": _digest(payload)},
                   f, ensure_ascii=False)
@@ -75,9 +79,17 @@ def save_snapshot(name, payload, source=""):
 def assert_fresh_snapshot(name, max_age=None):
     cap = max_age_seconds()  # 缺配置先 fail-closed
     if max_age is not None:
+        if not isinstance(max_age, (int, float)) \
+                or isinstance(max_age, bool) \
+                or not math.isfinite(max_age) or max_age <= 0:
+            raise SystemExit(
+                f"prod-gate 拦截：max_age 须为有限正数，实得 {max_age!r}")
         cap = min(cap, max_age)  # 调用方只能收紧
     path = _path(name)
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
+        if os.path.lexists(path):
+            raise SystemExit(
+                f"prod-gate 拦截：快照 {name} 不是普通文件，重新取线上值")
         raise SystemExit(f"prod-gate 拦截：无线上快照 {name}，先 GET 线上现行值再写")
     try:
         with open(path, encoding="utf-8") as f:
@@ -90,13 +102,18 @@ def assert_fresh_snapshot(name, max_age=None):
         if _digest(snap["payload"]) != snap["payload_sha256"]:
             raise SystemExit(f"prod-gate 拦截：快照 {name} payload_sha256 重算"
                              "对不上，疑似篡改，重新取线上值")
-        fetched = float(snap["fetched_at"])
+        fetched = snap["fetched_at"]
+        if not isinstance(fetched, (int, float)) \
+                or isinstance(fetched, bool) \
+                or not math.isfinite(fetched):
+            raise SystemExit(f"prod-gate 拦截：快照 {name} 时间戳非法，"
+                             "重新取线上值")
     except SystemExit:
         raise
     except Exception:
         raise SystemExit(f"prod-gate 拦截：快照 {name} 结构损坏，重新取线上值")
     age = time.time() - fetched
-    if age < -60:
+    if age < 0:  # SPEC：时间在未来一律拦截，不留容差
         raise SystemExit(f"prod-gate 拦截：快照 {name} 时间在未来，疑似伪造，重新取线上值")
     if age > cap:
         raise SystemExit(f"prod-gate 拦截：快照 {name} 已 {int(age)} 秒，"

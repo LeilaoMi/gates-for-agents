@@ -57,5 +57,47 @@ class T(unittest.TestCase):
             self.assertIn("problems=1", r.stdout)
 
 
+
+    def test_nonfinite_bool_and_shape(self):
+        m = load()
+        nan, inf = float("nan"), float("inf")
+        bad = [
+            {"total": 100, "used_parts": {"a": 30},
+             "claimed_remaining": 70, "claimed_percent_used": nan},
+            {"total": 100, "used_parts": {"a": 30},
+             "claimed_remaining": nan},
+            {"total": inf, "used_parts": {}, "claimed_remaining": 1},
+            {"total": 100, "used_parts": {"a": nan},
+             "claimed_remaining": 100},
+            {"total": 100, "used_parts": {"a": inf},
+             "claimed_remaining": 0},
+            {"total": 1, "used_parts": {}, "claimed_remaining": True},
+            {"total": True, "used_parts": {}, "claimed_remaining": 1},
+            {"total": 100, "used_parts": {"a": True},
+             "claimed_remaining": 99},
+            {"total": 100, "used_parts": {},
+             "claimed_remaining": "100"},
+            [], "ledger", 42, None,
+        ]
+        for d in bad:
+            self.assertTrue(m.check(d), repr(d))
+
+    def test_cli_shape_and_fifo_no_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            gate = os.path.join(HERE, "gate.py")
+            p = os.path.join(d, "ledger.json")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("[]")
+            r = subprocess.run([sys.executable, gate, p],
+                               capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 1)
+            self.assertNotIn("Traceback", r.stderr)
+            fifo = os.path.join(d, "fifo")
+            os.mkfifo(fifo)
+            r = subprocess.run([sys.executable, gate, fifo],
+                               capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("不是普通文件", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

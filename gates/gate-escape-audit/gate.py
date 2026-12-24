@@ -26,7 +26,9 @@ FETCH_FAILURES 并计入覆盖「失败」，不静默跳过。
   （含形态损坏、无法判定窗口的对象，宁可多计不漏计）；
 - 已查：完成判定（含纯文档豁免判定）的对象；
 - 失败：应查中因取数失败/数据形态损坏未完成判定的对象；
-- 未覆盖：应查 - 已查 - 失败，正常应为 0，非 0 即审计不完整。
+- 未覆盖：应查对象 ID 集与处置登记 ID 集对账——无处置记录的
+  应查对象数 + 计数与处置登记的两账差，正常应为 0，非 0 即
+  审计不完整（只用计数相减是恒等式，发现不了漏处置）。
 列表级取数失败（pulls/issues 整表拿不到）时应查只是已识别下限，
 真实未覆盖未知，单独打印警告，退出码非 0，不许报「逃逸 0」。
 
@@ -41,11 +43,16 @@ import datetime
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
+import tempfile
 
 PER_PAGE = 100
 MAX_PAGES = 100  # 每类列表上限 100 页 = 10000 条，超限登记取数失败
+GH_TIMEOUT = 60  # 单次取数超时秒（GH_WRAPPER_TIMEOUT 可调，wrapper 卡住不挂死夜审）
+GH_MAX_OUTPUT = 64 * 1024 * 1024  # 单次取数输出上限字节，超限登记取数失败
+REGISTRY_MAX_BYTES = 10 * 1024 * 1024
 
 
 def _repo_root():
@@ -82,20 +89,53 @@ def _load_gh_gate():
 FETCH_FAILURES = []
 
 
+def _gh_timeout():
+    raw = os.environ.get("GH_WRAPPER_TIMEOUT")
+    if raw is None:
+        return GH_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        return GH_TIMEOUT
+    return value if 0 < value <= 3600 else GH_TIMEOUT
+
+
 def gh(path):
     env = dict(os.environ, GH_PAT_MAX_CHARS="0")
     wrapper = os.environ.get("GH_WRAPPER", "gh")
+    timeout = _gh_timeout()
+    # 输出落临时文件再限量读回：wrapper 卡住有超时、狂输出不撑爆内存
     try:
-        r = subprocess.run(["python3", wrapper, "GET", path],
-                           text=True, capture_output=True, env=env)
+        with tempfile.TemporaryFile() as out, \
+                tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(
+                ["python3", wrapper, "GET", path],
+                stdout=out, stderr=err, env=env)
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                FETCH_FAILURES.append(
+                    f"{path}: wrapper 超时 {timeout:g}s 未返回，"
+                    "按取数失败处理")
+                return None
+            if returncode != 0:
+                FETCH_FAILURES.append(f"{path}: wrapper exit={returncode}")
+                return None
+            size = out.tell()
+            if size > GH_MAX_OUTPUT:
+                FETCH_FAILURES.append(
+                    f"{path}: wrapper 输出 {size} 字节超上限 "
+                    f"{GH_MAX_OUTPUT}，按取数失败处理")
+                return None
+            out.seek(0)
+            raw = out.read(GH_MAX_OUTPUT + 1)
     except OSError as e:
         FETCH_FAILURES.append(f"{path}: wrapper 跑不起来（{e}）")
         return None
-    if r.returncode != 0:
-        FETCH_FAILURES.append(f"{path}: wrapper exit={r.returncode}")
-        return None
     try:
-        return json.loads(r.stdout)
+        return json.loads(raw.decode("utf-8"))
     except Exception:
         FETCH_FAILURES.append(f"{path}: 输出不是 JSON")
         return None
@@ -173,14 +213,36 @@ def _evidence(items, label):
                 f"{label} 第{i + 1}项不是 dict"
                 f"（实际 {type(item).__name__}），证据不完整，按取数失败处理")
             return None
+        # 时间戳必须保留：merge_decision 按 created_at 排序定最新
+        # 裁决，丢了时间戳旧 PASS 会按数组顺序覆盖新 FAIL 漏逃逸。
+        # 评论用 created_at、审查用 submitted_at，与 gh-gate 同口径。
+        ts = item.get("created_at") or item.get("submitted_at") or ""
+        if not isinstance(ts, str):
+            FETCH_FAILURES.append(
+                f"{label} 第{i + 1}项时间戳形态不对（{ts!r}），"
+                "证据顺序无法判定，按取数失败处理")
+            return None
         evidence.append({"author": _sub_dict(item, "user").get("login"),
-                         "body": item.get("body")})
+                         "body": item.get("body"),
+                         "created_at": ts})
     return evidence
+
+
+def _positive_days(value):
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"--days 须是正整数：{value!r}")
+    if not 1 <= days <= 3650:
+        raise argparse.ArgumentTypeError(
+            f"--days 须在 1..3650（实际 {days}）：负数/0 会把窗口"
+            "推到未来、所有对象被过滤后误报逃逸 0")
+    return days
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--days", type=_positive_days, default=7)
     args = ap.parse_args(argv)
     FETCH_FAILURES.clear()
     try:
@@ -190,11 +252,26 @@ def main(argv=None):
         print(e, file=sys.stderr)
         return 2
     blackboard = cfg["blackboard_repo"]
+    if not isinstance(blackboard, str) or "/" not in blackboard:
+        print("gate-escape-audit 取数失败：blackboard_repo 须是 "
+              "owner/repo 字符串", file=sys.stderr)
+        return 2
     registry = os.environ.get("GATES_REGISTRY") or \
         cfg.get("registry_file") or "tools/registry.example.json"
+    if not isinstance(registry, str) or not registry.strip():
+        print("gate-escape-audit 取数失败：registry_file 须是非空"
+              "字符串路径", file=sys.stderr)
+        return 2
     if not os.path.isabs(registry):
         registry = os.path.join(_repo_root(), registry)
     try:
+        # 注册表须是普通文件且大小有界：指向 FIFO 直接 open 会永久阻塞
+        st = os.stat(registry)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("注册表不是普通文件（FIFO/设备不读）")
+        if st.st_size > REGISTRY_MAX_BYTES:
+            raise ValueError(
+                f"注册表 {st.st_size} 字节超上限 {REGISTRY_MAX_BYTES}")
         with open(registry, encoding="utf-8") as f:
             reg = json.load(f)
         projects = reg["projects"]
@@ -211,7 +288,21 @@ def main(argv=None):
         datetime.timedelta(days=args.days)
     escapes = []
     checked = exempt = close_checked = 0
-    expected = failed = list_failures = 0
+    failed = list_failures = 0
+    # 覆盖对账两本账独立记：识别到应查对象登记 expected_ids，
+    # 完成处置（已查/豁免/失败）登记 done_ids；未覆盖 = 应查中
+    # 无处置记录的对象 + 两账计数差。只用计数相减是恒等式，
+    # 发现不了漏处置；ID 集对账能。
+    expected_ids, done_ids = set(), set()
+    _seq = [0]
+
+    def expect():
+        _seq[0] += 1
+        expected_ids.add(_seq[0])
+        return _seq[0]
+
+    def done(oid):
+        done_ids.add(oid)
     for p in repos:
         repo = p["repo"]
         pulls = gh_list(
@@ -222,8 +313,8 @@ def main(argv=None):
             continue
         for pr in pulls:
             if not isinstance(pr, dict):
-                expected += 1
-                failed += 1
+                oid = expect()
+                failed += 1; done(oid)
                 FETCH_FAILURES.append(
                     f"{repo} pulls 单项不是 dict"
                     f"（实际 {type(pr).__name__}），无法判定，按取数失败处理")
@@ -233,11 +324,11 @@ def main(argv=None):
             merged = _parse_time(pr.get("merged_at"))
             if merged is not None and merged < since:
                 continue  # 窗口外，不在应查内
-            expected += 1
+            oid = expect()
             num = pr.get("number")
             if merged is None or not isinstance(num, int) \
                     or isinstance(num, bool):
-                failed += 1
+                failed += 1; done(oid)
                 FETCH_FAILURES.append(
                     f"{repo} pulls 单项 merged_at/number 形态不对"
                     f"（merged_at={pr.get('merged_at')!r} "
@@ -246,7 +337,7 @@ def main(argv=None):
             files = gh_list(f"/repos/{repo}/pulls/{num}/files",
                             f"{repo}#{num} files")
             if files is None:
-                failed += 1
+                failed += 1; done(oid)
                 continue
             # 文件清单完整性对账：PR 文件接口上限 3000，短页不证明完整；
             # 拿 PR 详情 changed_files 权威总数核条数，不一致即截断/取数
@@ -260,7 +351,7 @@ def main(argv=None):
                     FETCH_FAILURES.append(
                         f"{repo}#{num} PR 详情取数返回 None 且未登记原因，"
                         "文件清单完整性无法证明，按取数失败处理")
-                failed += 1
+                failed += 1; done(oid)
                 continue
             if not isinstance(total, int) or isinstance(total, bool) \
                     or total < 0:
@@ -268,7 +359,7 @@ def main(argv=None):
                     f"{repo}#{num} PR 详情 changed_files 形态不对"
                     f"（{total!r}），文件清单完整性无法证明，"
                     "按取数失败处理")
-                failed += 1
+                failed += 1; done(oid)
                 continue
             if len(files) != total:
                 FETCH_FAILURES.append(
@@ -276,7 +367,7 @@ def main(argv=None):
                     f"changed_files={total} 不一致（文件接口上限 3000，"
                     "清单可能截断），完整性无法证明，按取数失败处理，"
                     "不做纯文档豁免")
-                failed += 1
+                failed += 1; done(oid)
                 continue
             filenames = []
             bad_file = False
@@ -291,18 +382,18 @@ def main(argv=None):
                     break
                 filenames.append(item["filename"])
             if bad_file:
-                failed += 1
+                failed += 1; done(oid)
                 continue
             if filenames and all(f.lower().endswith((".md", ".txt", ".rst"))
                                  for f in filenames):
-                exempt += 1
+                exempt += 1; done(oid)
                 continue
             comments = gh_list(f"/repos/{repo}/issues/{num}/comments",
                                f"{repo}#{num} comments")
             reviews = gh_list(f"/repos/{repo}/pulls/{num}/reviews",
                               f"{repo}#{num} reviews")
             if comments is None or reviews is None:
-                failed += 1
+                failed += 1; done(oid)
                 continue
             evidence = _evidence(comments, f"{repo}#{num} comments")
             if evidence is not None:
@@ -310,7 +401,7 @@ def main(argv=None):
                 evidence = None if review_evidence is None \
                     else evidence + review_evidence
             if evidence is None:
-                failed += 1
+                failed += 1; done(oid)
                 continue
 
             def fetch(path):
@@ -326,7 +417,7 @@ def main(argv=None):
             except SystemExit as e:
                 print(e, file=sys.stderr)
                 return 2
-            checked += 1
+            checked += 1; done(oid)
             if not allow:
                 escapes.append(f"{repo}#{num} merged {pr['merged_at'][:10]}: "
                                f"{reason}")
@@ -339,8 +430,8 @@ def main(argv=None):
     else:
         for iss in issues:
             if not isinstance(iss, dict):
-                expected += 1
-                failed += 1
+                oid = expect()
+                failed += 1; done(oid)
                 FETCH_FAILURES.append(
                     f"{blackboard} issues 单项不是 dict"
                     f"（实际 {type(iss).__name__}），无法判定，按取数失败处理")
@@ -350,11 +441,11 @@ def main(argv=None):
             closed = _parse_time(iss.get("closed_at"))
             if closed is not None and closed < since:
                 continue
-            expected += 1
+            oid = expect()
             num = iss.get("number")
             if closed is None or not isinstance(num, int) \
                     or isinstance(num, bool):
-                failed += 1
+                failed += 1; done(oid)
                 FETCH_FAILURES.append(
                     f"{blackboard} issues 单项 closed_at/number 形态不对"
                     f"（closed_at={iss.get('closed_at')!r} "
@@ -363,30 +454,42 @@ def main(argv=None):
             comments = gh_list(f"/repos/{blackboard}/issues/{num}/comments",
                                f"{blackboard}#{num} comments")
             if comments is None:
-                failed += 1
+                failed += 1; done(oid)
                 continue
             evidence = _evidence(comments, f"{blackboard}#{num} comments")
             if evidence is None:
-                failed += 1
+                failed += 1; done(oid)
                 continue
             try:
                 allow, reason = gh_gate.close_decision(blackboard, evidence)
             except SystemExit as e:
                 print(e, file=sys.stderr)
                 return 2
-            close_checked += 1
+            close_checked += 1; done(oid)
             if not allow:
                 escapes.append(f"{blackboard}#{num} closed "
                                f"{iss['closed_at'][:10]}: {reason}")
     bypass = 0
-    if os.path.exists(gh_gate.BYPASS_LOG):
+    if os.path.lexists(gh_gate.BYPASS_LOG):
         try:
+            st = os.stat(gh_gate.BYPASS_LOG)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError("绕过日志不是普通文件（FIFO/设备不读）")
+            if st.st_size > GH_MAX_OUTPUT:
+                raise OSError(f"绕过日志 {st.st_size} 字节超上限")
             with open(gh_gate.BYPASS_LOG, encoding="utf-8") as f:
                 bypass = sum(1 for ln in f if ln.strip())
         except OSError as e:
             FETCH_FAILURES.append(f"绕过日志读不了 {gh_gate.BYPASS_LOG}（{e}）")
+    if bypass:
+        # 绕过日志是三样扫描之一：有绕过记录即有逃逸，计入逃逸
+        # 清单与退出码，不许「绕过 1 条、逃逸 0」exit 0
+        escapes.append(f"bypass.log 有 {bypass} 条绕过记录，须逐条复盘")
     checked_total = checked + exempt + close_checked
-    uncovered = expected - checked_total - failed
+    expected = len(expected_ids)
+    undispositioned = len(expected_ids - done_ids)
+    ledger_gap = abs((checked_total + failed) - len(done_ids))
+    uncovered = undispositioned + ledger_gap
     print(f"逃逸审计（近 {args.days} 天，北京时间 "
           f"{datetime.datetime.now():%Y-%m-%d %H:%M}）")
     print(f"合并检查 {checked} 个（纯文档豁免 {exempt}），"
@@ -395,8 +498,8 @@ def main(argv=None):
     print(f"覆盖计数：应查 {expected} = 已查 {checked_total} + "
           f"失败 {failed} + 未覆盖 {uncovered}"
           "（应查=窗口内合并 PR+黑板关单；已查=完成判定含纯文档豁免；"
-          "失败=应查中因取数/形态未完成判定；未覆盖=应查-已查-失败，"
-          "正常应为 0）")
+          "失败=应查中因取数/形态未完成判定；未覆盖=应查中无处置"
+          "记录的对象数+计数与处置登记的两账差，正常应为 0）")
     if list_failures:
         print(f"警告：列表级取数失败 {list_failures} 处，应查 {expected} "
               "只是已识别下限，真实未覆盖未知，不得报无逃逸")

@@ -87,7 +87,7 @@ def check_lines(lines, source):
                     f"{source}:{lineno} result={result} 却 count={count}，"
                     "自相矛盾")
         reason = row.get("reason")
-        if reason not in REASONS:
+        if not isinstance(reason, str) or reason not in REASONS:
             violations.append(
                 f"{source}:{lineno} result={result} 缺 reason 三分类"
                 f"（true-empty/fetch-failed/no-target），实得 {reason!r}")
@@ -113,20 +113,24 @@ def check_lines(lines, source):
 def run(paths):
     all_violations = []
     totals = {"total": 0, "quiet": 0, "non_quiet": 0, "bad": 0}
-    if not paths:
-        sources = [("<stdin>", sys.stdin.read().splitlines())]
-    else:
-        sources = []
-        for p in paths:
-            path = Path(p).expanduser()
-            if not path.is_file():
-                print(f"silence-log-gate: {p} 不存在或不是文件",
-                      file=sys.stderr)
-                return 2
-            sources.append(
-                (p, path.read_text(encoding="utf-8").splitlines()))
-    for source, lines in sources:
-        violations, counts = check_lines(lines, source)
+    # 流式逐行扫，不整读入内存；非 UTF-8/IO 错误干净退出 2，不抛回溯
+    sources = [("<stdin>", None)] if not paths else [(p, p) for p in paths]
+    for source, p in sources:
+        try:
+            if p is None:
+                violations, counts = check_lines(sys.stdin, source)
+            else:
+                path = Path(p).expanduser()
+                if not path.is_file():
+                    print(f"silence-log-gate: {p} 不存在或不是文件",
+                          file=sys.stderr)
+                    return 2
+                with open(path, encoding="utf-8") as f:
+                    violations, counts = check_lines(f, source)
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"silence-log-gate: {source} 读不了（{e}）",
+                  file=sys.stderr)
+            return 2
         all_violations.extend(violations)
         for k in totals:
             totals[k] += counts[k]
@@ -188,6 +192,10 @@ BAD_CASES = [
     ('probe known_item 零宽',
      ['{"result": "quiet", "reason": "true-empty",'
       ' "probe": {"known_item": "​", "result": "found"}}']),
+    # reason 类型混淆（不可哈希类型不得抛回溯终止扫描）
+    ('quiet reason 数组', ['{"result": "quiet", "reason": []}']),
+    ('quiet reason 对象', ['{"result": "quiet", "reason": {}}']),
+    ('quiet reason 数字', ['{"result": "quiet", "reason": 1}']),
 ]
 
 

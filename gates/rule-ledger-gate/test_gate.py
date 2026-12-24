@@ -64,5 +64,56 @@ class T(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
 
+
+    def test_exemption_bypasses_block(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = [
+                # 批准词与汉字粘连不是独立词
+                f"- [add] {TODAY} 新规则 | 豁免：老板owner {TODAY}「同意」\n",
+                f"- [add] {TODAY} 新规则 | 豁免：xowner {TODAY}「同意」\n",
+                # 规则名为空（add / demote / 只有字段标签）
+                f"- [add] {TODAY} | 豁免：owner {TODAY}「同意」\n",
+                f"- [demote] {TODAY} | 防什么：x | 最后拦住：y | 降到：z"
+                " | 恢复信号：w | 观察场面：3\n",
+                f"- [add] {TODAY} 豁免：owner {TODAY}「同意」\n",
+                # 否定词冒充豁免
+                f"- [add] {TODAY} 新规则 | 豁免：owner {TODAY}「同意」"
+                " owner不能批准\n",
+                f"- [add] {TODAY} 新规则 | 豁免：owner {TODAY}「同意」"
+                " 尚未批准\n",
+            ]
+            for text in bad:
+                r = self.run_gate(d, text)
+                self.assertEqual(r.returncode, 1, text + r.stdout)
+
+    def test_nested_fence_and_legit_exemption_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 四反引号块内嵌三反引号示例，示例不计
+            r = self.run_gate(
+                d, "````text\n```\n"
+                   f"- [add] {TODAY} 示例规则\n```\n````\n")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("add=0", r.stdout)
+            # 波浪线围栏同理
+            r = self.run_gate(
+                d, "~~~~\n~~~\n"
+                   f"- [add] {TODAY} 示例规则\n~~~\n~~~~\n")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # owner 后接汉字动词是正常语序，合法豁免放行
+            r = self.run_gate(
+                d, f"- [add] {TODAY} 新规则 | 豁免：owner批准 {TODAY}「同意」\n")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # FIFO 台账受控拦截不挂死
+            config = os.path.join(d, "config.json")
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump({"owner_word": "owner"}, f)
+            fifo = os.path.join(d, "fifo.md")
+            os.mkfifo(fifo)
+            r = subprocess.run(
+                [sys.executable, os.path.join(HERE, "gate.py"), fifo],
+                capture_output=True, text=True, timeout=10,
+                env=dict(os.environ, GATES_CONFIG=config))
+            self.assertEqual(r.returncode, 2)
+
 if __name__ == "__main__":
     unittest.main()

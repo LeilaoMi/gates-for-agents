@@ -9,7 +9,7 @@
   复用违规；add 与配对同名自配违规。或有豁免字段：须含独立词 owner_word（config.json 配置，默认 owner；
   与批准词粘连的子串不算独立词，词形随配置）、合法且不在未来的日期（配置时区）、
   引号原话且原话有可见内容；豁免字段（原话之外）含否定词
-  （没有/不是/无/未/拒绝/否决/不批准/没批准/不予）违规，
+  （没有/不是/不能/尚未/无/未/拒绝/否决/不批准/没批准/不予等）违规，
   「没有<owner_word>批准」类否定语义不许冒充豁免
 - 规范条目格式：行首（可缩进）「- [add] YYYY-MM-DD …」或
   「- [demote] YYYY-MM-DD …」。凡行内出现 [add]/[demote] 标记而
@@ -71,7 +71,11 @@ _CFG_CACHE = {}
 
 def owner_word():
     """豁免批准词从 config.json 的 owner_word 读（必填）。"""
-    return str(_cfg()["owner_word"])
+    value = _cfg()["owner_word"]
+    if not isinstance(value, str) or not value.strip():
+        raise SystemExit(
+            f"rule-ledger-gate 拦截：owner_word 须为非空字符串，实得 {value!r}")
+    return value
 
 
 def _ow():
@@ -91,7 +95,16 @@ def baseline():
 
 class _OwnerWord:
     def search(self, text):
-        return re.search(r"(?<![A-Za-z非不是没未])" + re.escape(_ow()) + r"(?![A-Za-z])", text)
+        ow = _ow()
+        # 独立词：ASCII 批准词左侧粘汉字/字母/数字/下划线（如「老板owner」）
+        # 不算独立；右侧粘字母/数字/下划线不算，右侧接汉字动词
+        # （owner批准）是正常中文语序，算。批准词本身是汉字时左侧
+        # 只拦 ASCII 粘连，不拦汉字修饰（副老板之类）。
+        if ow[0].isascii() and (ow[0].isalnum() or ow[0] == "_"):
+            before = r"(?<![A-Za-z0-9_\u3400-\u9fff\uf900-\ufaff])"
+        else:
+            before = r"(?<![A-Za-z0-9_])"
+        return re.search(before + re.escape(ow) + r"(?![A-Za-z0-9_])", text)
 
 
 OW = _OwnerWord()
@@ -100,7 +113,10 @@ QUOTED = re.compile(r"「([^」]*)」|“([^”]*)”|\"([^\"]*)\"")
 DATE_IN_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
 # 豁免字段否定语义。原话引号内不查（原话可含「未」等字），
 # 引号外出现任一否定词即违规，fail-closed，合法豁免改写措辞即可。
-NEGATION = re.compile(r"没有|不是|拒绝|否决|不批准|没批准|不予|无|未")
+NEGATION = re.compile(
+    r"没有|不是|不能|不可|不得|不许|不准|不会|不曾|尚未|还没|未能|没能"
+    r"|无权|禁止|驳回|不同意|不通过|没同意|不认可|不接受|拒绝|否决"
+    r"|不批准|没批准|不予|无|未")
 ZERO_WIDTH = re.compile(r"[​‌‍﻿\s]")
 
 
@@ -132,13 +148,24 @@ def check_text(text, source):
     # 围栏预扫：只有闭合代码块内的行豁免；未闭合围栏违规，其后条目照常计数
     exempt = set()
     fence_start = None
+    fence_char = ""
+    fence_len = 0
     for lineno, line in enumerate(lines, 1):
-        if line.strip().startswith("```"):
-            if fence_start is None:
+        stripped_fence = line.strip()
+        run = re.match(r"(`{3,}|~{3,})(.*)$", stripped_fence)
+        if fence_start is None:
+            # 开围栏：反引号围栏的信息串不许含反引号（行内代码不算围栏）
+            if run and not (run.group(1)[0] == "`" and "`" in run.group(2)):
                 fence_start = lineno
-            else:
-                exempt.update(range(fence_start, lineno + 1))
-                fence_start = None
+                fence_char = run.group(1)[0]
+                fence_len = len(run.group(1))
+        elif run and run.group(1)[0] == fence_char \
+                and len(run.group(1)) >= fence_len \
+                and not run.group(2).strip():
+            # 闭围栏：同字符、长度不短于开围栏、无信息串；
+            # 四反引号块内嵌的三反引号示例不闭合外层
+            exempt.update(range(fence_start, lineno + 1))
+            fence_start = None
     if fence_start is not None:
         violations.append(
             f"{source}:{fence_start} 代码块未闭合，其后条目按真实条目计数")
@@ -168,6 +195,17 @@ def check_text(text, source):
 
     def entry_name(body):
         return body.split("|")[0].strip()
+
+    FIELD_LABEL = re.compile(
+        r"^(?:豁免|配对降级|防什么|最后拦住|降到|恢复信号|观察场面)\s*[:：]")
+    for lineno, _, body in adds + demotes:
+        name = entry_name(body)
+        if not name or FIELD_LABEL.match(name) \
+                or not re.search(r"[0-9A-Za-z\u3400-\u9fff]", name):
+            violations.append(
+                f"{source}:{lineno} 条目规则名为空"
+                f"（格式须「- [add]/[demote] YYYY-MM-DD <规则名> …」）："
+                f"{body.strip()[:60]}")
 
     for lineno, _, body in demotes:
         segments = body.split("|")[1:]

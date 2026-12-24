@@ -84,6 +84,80 @@ class T(unittest.TestCase):
                      "probe": {"known_item": "known-item-1",
                                "result": "found"}}))[0], "L2")
 
+    def test_absence_branches(self):
+        m = load()
+        entry = {"text": "not found anywhere", "searched": ["all"],
+                 "not_searched": "none",
+                 "positive_control": "known item found",
+                 "stop_rule": "searched all pages"}
+
+        def absence(e):
+            return m.judge(pack([ev("live")], claim_type="absence",
+                                absence_claims=[e]))[0]
+        # 合法短范围（all/none）不误拒
+        self.assertEqual(absence(entry), "L2")
+        # 每字段缺失/畸形都 L0
+        for key in entry:
+            bad = {k: v for k, v in entry.items() if k != key}
+            self.assertEqual(absence(bad), "L0", key)
+        for key, val in (("searched", []), ("searched", ["x"]),
+                         ("searched", ["..."]), ("not_searched", []),
+                         ("not_searched", "\u200b\u2060"),
+                         ("positive_control", "x"), ("stop_rule", 123),
+                         ("text", "")):
+            self.assertEqual(absence(dict(entry, **{key: val})), "L0",
+                             (key, val))
+        # 无 absence_claims / 空清单 / claim_type 不匹配
+        self.assertEqual(m.judge(pack(
+            [ev("live")], claim_type="absence"))[0], "L0")
+        self.assertEqual(m.judge(pack(
+            [ev("live")], claim_type="absence", absence_claims=[]))[0], "L0")
+        self.assertEqual(m.judge(pack(
+            [ev("live")], absence_claims=[entry]))[0], "L0")
+        self.assertEqual(m.judge(pack(
+            [ev("live")], claim_type="absense",
+            absence_claims=[entry]))[0], "L0")
+
+    def test_silence_branches_and_type_confusion(self):
+        m = load()
+
+        def silence(s):
+            return m.judge(pack([ev("live")], claim_type="silence",
+                                silence=s))[0]
+        self.assertEqual(silence({"reason": "no-target"}), "L1")
+        self.assertEqual(silence({"reason": "unknown"}), "L0")
+        self.assertEqual(silence({}), "L0")
+        self.assertEqual(m.judge(pack([ev("live")],
+                                      claim_type="silence"))[0], "L0")
+        self.assertEqual(m.judge(pack(
+            [ev("live")], silence={"reason": "true-empty"}))[0], "L0")
+        # probe known_item 非字符串不崩溃，封顶 L1；零宽填充同样
+        self.assertEqual(silence(
+            {"reason": "true-empty",
+             "probe": {"known_item": 12345, "result": "found"}}), "L1")
+        self.assertEqual(silence(
+            {"reason": "true-empty",
+             "probe": {"known_item": "\u200b\u2060\ufeff",
+                       "result": "found"}}), "L1")
+        self.assertEqual(silence(
+            {"reason": "true-empty",
+             "probe": {"known_item": "known-item-1",
+                       "result": "missing"}}), "L1")
+        # channel_health 类型混淆不绕过 known-broken
+        self.assertEqual(m.judge(pack(
+            [ev("live")], channel_health=["known-broken"]))[0], "L0")
+        bad = pack([ev("live")])
+        bad["claim"]["channel_health"] = ["known-broken"]
+        self.assertEqual(m.judge(bad)[0], "L0")
+        self.assertEqual(m.judge(pack(
+            [ev("live")], channel_health="known-broken"))[0], "L0")
+        self.assertEqual(m.judge(pack(
+            [ev("live")], channel_health="ok"))[0], "L2")
+        # pending 非数组/条目畸形一律 L0
+        self.assertEqual(m.judge(pack([ev("live")], pending="none"))[0], "L0")
+        self.assertEqual(m.judge(pack([ev("live")], pending=[123]))[0], "L0")
+        self.assertEqual(m.judge(pack([ev("live")], pending=[""]))[0], "L0")
+
     def test_cli_exit_codes(self):
         def cli(p):
             return subprocess.run(

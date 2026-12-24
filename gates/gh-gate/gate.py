@@ -67,24 +67,63 @@ def _load_gate_config(required=_REQUIRED):
     return mod.load(required=list(required))
 
 
+def _validate_cfg(cfg):
+    """配置类型校验（fail-closed）：数组键写成字符串会把名单拆成
+    字符集静默放行（如 own_authors:"example-agent" 让单字符账号
+    冒充自家账号），类型不对一律 SystemExit 明确报错，不抛
+    traceback、不按字符集/空集放行。只查本门用到的键；
+    member_logins/authorized_posters 形态损坏由各自调用方
+    fail-closed（见 _member_login/_authorized_posters）。"""
+    if not isinstance(cfg, dict):
+        raise SystemExit("gh-gate 拦截：配置须是 JSON 对象，fail-closed 不放行")
+    for key in ("own_interface_domains", "private_repos",
+                "own_authors", "members"):
+        value = cfg.get(key)
+        if not isinstance(value, list) or not value or any(
+                not isinstance(v, str) or not v.strip() for v in value):
+            raise SystemExit(
+                f"gh-gate 拦截：配置键 {key} 须是非空字符串列表"
+                f"（实际 {type(value).__name__}），fail-closed 不放行")
+    bb = cfg.get("blackboard_repo")
+    if not isinstance(bb, str) or "/" not in bb.strip():
+        raise SystemExit(
+            "gh-gate 拦截：配置键 blackboard_repo 须是 owner/repo 字符串，"
+            "fail-closed 不放行")
+    known = cfg.get("known_repos")
+    if known is not None and (not isinstance(known, list) or any(
+            not isinstance(v, str) or not v.strip() for v in known)):
+        raise SystemExit(
+            "gh-gate 拦截：配置键 known_repos 须是字符串列表，"
+            "fail-closed 不放行")
+    for key in ("registry_file", "brief_check_file"):
+        value = cfg.get(key)
+        if value is not None and (not isinstance(value, str)
+                                  or not value.strip()):
+            raise SystemExit(
+                f"gh-gate 拦截：配置键 {key} 须是非空字符串路径，"
+                "fail-closed 不放行")
+    return cfg
+
+
 def _cfg():
-    return _load_gate_config()
+    return _validate_cfg(_load_gate_config())
 
 
 def _own_authors(cfg=None):
-    return set((cfg or _cfg())["own_authors"])
+    return {a.strip() for a in _validate_cfg(cfg or _cfg())["own_authors"]}
 
 
 def _private_repos(cfg=None):
-    return {r.lower() for r in (cfg or _cfg())["private_repos"]}
+    return {r.strip().lower()
+            for r in _validate_cfg(cfg or _cfg())["private_repos"]}
 
 
 def _blackboard_repo(cfg=None):
-    return (cfg or _cfg())["blackboard_repo"]
+    return _validate_cfg(cfg or _cfg())["blackboard_repo"].strip()
 
 
 def _members(cfg=None):
-    return set((cfg or _cfg())["members"])
+    return {m.strip() for m in _validate_cfg(cfg or _cfg())["members"]}
 
 
 def _member_login(reviewer, cfg=None):
@@ -108,9 +147,8 @@ def _authorized_posters(cfg=None):
     """获准代贴者 login 集合（小写）：own_authors（调度者/自家账号）
     + config 可选键 authorized_posters。返回 (set, ok)：authorized_posters
     形态损坏（非列表/含非字符串）ok=False，调用方 fail-closed。"""
-    cfg = cfg or _cfg()
-    posters = {a.lower() for a in cfg["own_authors"]
-               if isinstance(a, str) and a.strip()}
+    cfg = _validate_cfg(cfg or _cfg())
+    posters = {a.strip().lower() for a in cfg["own_authors"]}
     raw = cfg.get("authorized_posters")
     if raw is None:
         return posters, True
@@ -124,7 +162,8 @@ def _authorized_posters(cfg=None):
 def _member_head(body):
     """原话评论成员头：返回 (kind, member)，kind 为 relay/self；
     无成员头返回 (None, None)。只看正文前三行。"""
-    head_lines = "\n".join((body or "").splitlines()[:3])
+    head_lines = "\n".join(
+        (body if isinstance(body, str) else "").splitlines()[:3])
     m = re.search(r"代贴原话｜成员：([A-Za-z][\w\-]*)", head_lines)
     if m:
         return "relay", m.group(1)
@@ -145,8 +184,9 @@ def _publisher_ok(comment, cfg=None):
       作者身份，fail-closed 不算；
     - 无成员头：发布账号须是获准代贴者或任一成员绑定 login。
     配置损坏（authorized_posters/member_logins 形态不对）fail-closed。"""
-    cfg = cfg or _cfg()
-    author = (comment.get("author") or "").strip()
+    cfg = _validate_cfg(cfg or _cfg())
+    raw_author = comment.get("author")
+    author = raw_author.strip() if isinstance(raw_author, str) else ""
     if not author:
         return False, "原话评论缺发布账号，无法核对作者，不算证据"
     posters, ok = _authorized_posters(cfg)
@@ -187,7 +227,7 @@ def _publisher_ok(comment, cfg=None):
 def _registry_path(cfg=None):
     if os.environ.get("GATES_REGISTRY"):
         return os.environ["GATES_REGISTRY"]
-    cfg = cfg or _cfg()
+    cfg = _validate_cfg(cfg or _cfg())
     raw = cfg.get("registry_file") or "tools/registry.example.json"
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return raw if os.path.isabs(raw) else os.path.join(root, raw)
@@ -204,18 +244,18 @@ def _registry_projects(cfg=None):
 
 def _known_repos(cfg=None):
     """配置内仓全集：私有仓 + 黑板仓 + known_repos + 注册表项目仓。"""
-    cfg = cfg or _cfg()
+    cfg = _validate_cfg(cfg or _cfg())
     known = _private_repos(cfg)
-    known.add(cfg["blackboard_repo"].lower())
-    known |= {r.lower() for r in cfg.get("known_repos", [])}
+    known.add(cfg["blackboard_repo"].strip().lower())
+    known |= {r.strip().lower() for r in cfg.get("known_repos", [])}
     known |= {(p.get("repo") or "").lower()
               for p in _registry_projects(cfg) if p.get("repo")}
     return known
 
 
 def _own_interface_re(cfg=None):
-    domains = (cfg or _cfg())["own_interface_domains"]
-    parts = [re.escape(d) for d in domains if isinstance(d, str) and d]
+    domains = _validate_cfg(cfg or _cfg())["own_interface_domains"]
+    parts = [re.escape(d.strip()) for d in domains]
     parts.append(r"[a-z0-9-]+\.workers\.dev/[A-Za-z0-9_-]{16,}")
     return re.compile("|".join(parts), re.I)
 
@@ -311,9 +351,9 @@ def check_public_surface(method, path, payload):
             for x in v:
                 collect(x)
 
-    if isinstance(obj, dict):
-        collect(obj)  # 全字段递归扫，不设白名单
-        if isinstance(obj.get("content"), str):
+    if isinstance(obj, (dict, list)):
+        collect(obj)  # 全字段递归扫，不设白名单（labels 数组同样扫）
+        if isinstance(obj, dict) and isinstance(obj.get("content"), str):
             import base64
             try:
                 texts.append(base64.b64decode(obj["content"]).decode(
@@ -350,7 +390,7 @@ _ORIGINAL_BLOCK = re.compile(
 def _original_block_hash(body):
     """原话块哈希重算校验：块存在且 sha256(块内容) 与声明一致才返回哈希，
     否则 None。只写哈希字样、块被改过都不算。"""
-    m = _ORIGINAL_BLOCK.search(body or "")
+    m = _ORIGINAL_BLOCK.search(body if isinstance(body, str) else "")
     if not m:
         return None
     inner = m.group(2)
@@ -569,9 +609,12 @@ def _evidence_verdict(ev, pr_author, head, fetch=None, repo=None,
     当前仓全称+PR 号，或黑板评论头绑定且块内无他仓冲突（含跨行
     「other/repo\nPR #N」形态），防原话块跨仓/跨 PR 复用。"""
     cfg = _cfg()
-    body = ev.get("body") or ""
-    author = ev.get("author") or ""
-    if head not in body or author not in _own_authors(cfg):
+    body = ev.get("body") if isinstance(ev.get("body"), str) else ""
+    author = ev.get("author") if isinstance(ev.get("author"), str) else ""
+    # GitHub login 大小写不敏感：config 写 ExampleOwner、评论 login
+    # 返回 exampleowner 是同一账号，与关单门 _authorized_posters 同口径
+    if head not in body or author.strip().lower() not in {
+            a.lower() for a in _own_authors(cfg)}:
         return None
     head_lines = "\n".join(body.splitlines()[:3])
     m = re.search(r"代贴原话｜成员：([A-Za-z][\w\-]*)", head_lines) or \
@@ -653,8 +696,9 @@ def merge_decision(pr, files, evidence, tier, fetch=None):
                        "关联当前仓/PR，fail-closed")
     verdict = None
     for ev in sorted(evidence or [],
-                     key=lambda e: (e.get('created_at') or '')
-                     if isinstance(e, dict) else ''):
+                     key=lambda e: e.get('created_at')
+                     if isinstance(e, dict)
+                     and isinstance(e.get('created_at'), str) else ''):
         if not isinstance(ev, dict):
             continue
         v = _evidence_verdict(ev, pr.get("author") or "", head, fetch,
@@ -671,8 +715,91 @@ def merge_decision(pr, files, evidence, tier, fetch=None):
                    "先派独立审查，原话贴回 PR 再合。")
 
 
+# 结论锚点：原话块内须含裁决/PASS/FAIL/结论字样才算「结论原话」，
+# 普通闲聊块（哈希再对）不能关单，防旧原话/无关原话复用关单。
+# 否定语境不算锚点：「还没做结论」「结论待定」「未裁决」是没结论，
+# 不是结论——只认字样会让这类块照样放行。否定检查扩到子句级：
+# 同一子句（，。；;、换行等分隔）内锚点前的否定词都算，不设
+# 距离上限（长否定句隔几十字也拦，只靠子句分隔与别的宾语豁免
+# 收误报；含「的」的长定语不设例外，「还没有任何经过确认的
+# 结论」照拦）。锚点后否定/非结论后缀跳过 ：:（(【=—— 等前导
+# 符号与空白、可带为/是/尚/仍/还 等系词副词，「结论：待定」
+# 「结论为待定」「结论尚待确认」「结论【待定】」「结论——待定」
+# 「结论=待定」「结论：暂定/TBD/待给出/待完善」「结论：pending」
+# 「结论：贴回路径」「结论：请贴回路径/待贴回路径/请贴回原话」
+# 与紧贴形态同口径拦；正常「裁决：PASS」「结论：已修复」后缀
+# 不是待定/流程词，不误拦。自然语言否定/非结论词表为枚举式，
+# 未列形态属已知边界（见 SPEC）。
+# 英文锚点加词边界（PASSWORD/FAILURE 里的子串不算，CJK 紧贴
+# PASS 算）。「结论贴回路径」类非结论语境不算。
+_CONCLUSION_ANCHOR = re.compile(
+    r"裁决|结论|(?<![A-Za-z0-9_])(?:PASS\+NOTES|PASS|FAIL)"
+    r"(?![A-Za-z0-9_])")
+# 子句分隔符：冒号不算分隔（「还没有裁决：PASS」否定须跨冒号生效）
+_CLAUSE_DELIM = "，。；;、\n.!?！？()（）【】「」『』"
+_ANCHOR_NEGATION = re.compile(
+    r"还没|还未|尚未|未曾|仍未|并未|暂无|尚无|没有|不做|别做|暂不|"
+    r"先不|无法给出|不能给出|拒绝给出|等待|"
+    r"没|未(?!来)|无(?!论)|(?<!期)待|等(?![于同级])|不是|并非|"
+    r"非(?![常])|(?i:\bnot\b|\bno\b|\bnever\b|\bwithout\b)")
+# 否定词与锚点之间隔着别的宾语（没有阻塞/未发现问题）时，否定
+# 的不是结论本身，不算否定语境，防正常结论原话误拦。
+_NEGATION_OTHER_OBJECT = re.compile(
+    r"阻塞|问题|异议|风险|错误|异常|失败|缺陷|漏洞|FAIL")
+# 锚点与后缀之间的前导符号（冒号/括号/等号/破折号等）与系词
+# 副词（为/是/尚/仍/还）不改变后缀语义，一并跳过再判后缀词。
+_ANCHOR_AFTER_LEAD = r"^[\s：:（(【\[(=—\-–~·/]*(?:为|是|尚|仍|还)?[\s：:（(【\[(=—\-–~·/]*"
+_ANCHOR_NEGATED_AFTER = re.compile(
+    _ANCHOR_AFTER_LEAD +
+    r"(待定|未定|暂定|待出|待补|待确认|待给出|待完善|待复审|"
+    r"还没|尚未|仍未|未给出|未形成|未做出|暂无|尚无|"
+    r"没有给出|没有形成|没有做出|"
+    r"(?i:pending\b|tbd\b|not\s+yet\b))")
+# 结论/裁决后接这些词是流程语境，不是结论本身（同样跳过前导
+# 符号；请/待/须/需/要 + 贴回/贴 也是流程语境，如「请贴回
+# 路径」「待贴回路径」「请贴回原话」）
+_ANCHOR_NON_CONCLUSION_AFTER = re.compile(
+    _ANCHOR_AFTER_LEAD +
+    r"(?:请|待|须|需|要)?(贴回|贴|路径|链接|出处|位置|来源|摘要|锚点|字段|栏)")
+
+
+def _anchor_negated_before(inner, start):
+    """锚点所在子句内、锚点之前是否有否定词（子句级检查）。"""
+    clause_start = start
+    while clause_start > 0 and inner[clause_start - 1] not in _CLAUSE_DELIM:
+        clause_start -= 1
+    prefix = inner[clause_start:start]
+    for neg in _ANCHOR_NEGATION.finditer(prefix):
+        between = prefix[neg.end():]
+        if _NEGATION_OTHER_OBJECT.search(between):
+            continue  # 否定的是阻塞/问题等别的宾语
+        # 含「的」的长定语不设例外：「还没有任何经过确认的结论」
+        # 里否定管辖的正是结论，照拦（子句级、不设距离上限）。
+        return True
+    return False
+
+
+def _has_conclusion_anchor(inner):
+    """原话块内是否有非否定语境的结论锚点（裁决/PASS/FAIL/结论）。"""
+    if not isinstance(inner, str):
+        return False
+    for m in _CONCLUSION_ANCHOR.finditer(inner):
+        after = inner[m.end():]
+        if m.group(0) in ("裁决", "结论") and \
+                _ANCHOR_NON_CONCLUSION_AFTER.match(after):
+            continue  # 「结论贴回路径」类流程语境，不是结论
+        if _anchor_negated_before(inner, m.start()):
+            continue
+        if _ANCHOR_NEGATED_AFTER.match(after):
+            continue
+        return True
+    return False
+
+
 def close_decision(repo, comments):
     cfg = _cfg()
+    if not isinstance(repo, str) or not repo.strip():
+        return False, "拦：关单目标仓缺失/形态不对，fail-closed 不放行"
     if repo.lower() != _blackboard_repo(cfg).lower():
         if repo.lower() not in _known_repos(cfg):
             return False, (f"拦：关单目标仓 {repo} 不在配置内"
@@ -680,17 +807,29 @@ def close_decision(repo, comments):
                            "先登记配置再关单，不静默放行")
         return True, "配置内非黑板仓，放行"
     publisher_reasons = []
-    for c in comments:
-        if _original_block_hash(c.get("body") or ""):
+    anchor_missing = False
+    for c in comments or []:
+        if not isinstance(c, dict):
+            continue
+        for _hash, inner in _original_blocks(c.get("body")):
+            if not _has_conclusion_anchor(inner):
+                anchor_missing = True
+                continue  # 哈希对但无结论锚点：闲聊/无关原话不算结论
             ok, reason = _publisher_ok(c, cfg)
             if ok:
                 return True, ("结论原话已在单上、sha256 重算对得上、"
-                              "发布账号是登记作者或获准代贴者，放行关单")
+                              "含结论锚点、发布账号是登记作者或获准"
+                              "代贴者，放行关单")
             publisher_reasons.append(reason)
     if publisher_reasons:
-        return False, ("拦：黑板单上有原话块但发布账号核对不过——"
+        return False, ("拦：黑板单上有结论原话块但发布账号核对不过——"
                        + "；".join(publisher_reasons)
                        + "。先由登记作者自贴或获准代贴者代贴再关单")
+    if anchor_missing:
+        return False, ("拦：黑板单上的原话块哈希对得上但无结论锚点"
+                       "（块内须含裁决/PASS/FAIL/结论字样，否定语境"
+                       "如「还没做结论」不算），闲聊/无关原话不能关单，"
+                       "先贴结论原话再关单")
     return False, ("拦：黑板单上没有哈希重算对得上的结论原话块"
                    "（只有摘要或只有 sha256 字样不算），先贴原话再关单")
 
@@ -742,6 +881,10 @@ def check_dispatch_brief(method, path, payload, fetch=None):
         obj = json.loads(payload) if payload else {}
     except Exception:
         return "拦下：写请求 payload 不是合法 JSON，fail-closed 不发送。"
+    if is_labels and isinstance(obj, list):
+        # GitHub labels 端点标准请求体是字符串数组 ["swarm","agent:x"]，
+        # 与 {"labels":[...]} 同口径判定，不误报合法用法
+        obj = {"labels": obj}
     if not isinstance(obj, dict):
         return "拦下：写请求 payload 不是 JSON 对象，fail-closed 不发送。"
     labels = _labels_of(obj)
@@ -926,6 +1069,12 @@ def main(argv=None):
             blocked = gate_write(method, path, payload, fetch)
         except SystemExit as e:
             print(f"gh-gate: {e}", file=sys.stderr)
+            return 2
+        except Exception as e:
+            # 配置类型错误等一律 fail-closed 明确报错 exit 2，
+            # 不抛 traceback 让包装器误判/泄露栈
+            print(f"gh-gate: 判定失败 fail-closed（{type(e).__name__}: {e}）",
+                  file=sys.stderr)
             return 2
         if blocked:
             print(blocked)

@@ -25,27 +25,31 @@ def brief(route):
 
 
 class T(unittest.TestCase):
-    def run_gate(self, d, brief_text, members):
-        registry = os.path.join(d, "registry.json")
-        with open(registry, "w", encoding="utf-8") as f:
-            json.dump({"members": [
-                {"name": "agent-a", "self_post": True},
-                {"name": "agent-c", "self_post": False}],
-                "backup_compute": [{"name": "backup-cli-1"}]}, f)
+    def run_gate(self, d, brief_text, members, registry_obj=None,
+                 brief_path=None, registry_path=None):
+        registry = registry_path or os.path.join(d, "registry.json")
+        if registry_path is None:
+            with open(registry, "w", encoding="utf-8") as f:
+                json.dump(registry_obj if registry_obj is not None else {
+                    "members": [
+                        {"name": "agent-a", "self_post": True},
+                        {"name": "agent-c", "self_post": False}],
+                    "backup_compute": [{"name": "backup-cli-1"}]}, f)
         checker = os.path.join(ROOT, "tools", "swarm-brief-check.py")
         config = os.path.join(d, "config.json")
         with open(config, "w", encoding="utf-8") as f:
             json.dump({"brief_check_file": checker,
                        "registry_file": registry}, f)
-        brief_file = os.path.join(d, "brief.md")
-        with open(brief_file, "w", encoding="utf-8") as f:
-            f.write(brief_text)
+        brief_file = brief_path or os.path.join(d, "brief.md")
+        if brief_path is None:
+            with open(brief_file, "w", encoding="utf-8") as f:
+                f.write(brief_text)
         env = dict(os.environ, GATES_CONFIG=config,
                    GATES_REGISTRY=registry, SWARM_BRIEF_CHECK=checker)
         return subprocess.run(
             [sys.executable, os.path.join(HERE, "gate.py"), brief_file,
              "--members", members],
-            capture_output=True, text=True, env=env)
+            capture_output=True, text=True, env=env, timeout=10)
 
     def test_dispatch_cases(self):
         with tempfile.TemporaryDirectory() as d:
@@ -71,6 +75,165 @@ class T(unittest.TestCase):
             r = self.run_gate(d, "只有一句话\n", "agent-a")
             self.assertEqual(r.returncode, 1)
             self.assertIn("派活门拦下", r.stdout)
+            # 混合名单两种都肯定写明：放行
+            r = self.run_gate(d, brief("自贴原话+代贴原话"),
+                              "agent-a,agent-c")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_negated_route_and_empty_members(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 否定句不算肯定：能自贴成员被「不走自贴原话」拦下
+            r = self.run_gate(d, brief("不走自贴原话，走代贴原话"),
+                              "agent-a")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("能自贴", r.stdout)
+            # 同一句对不能自贴成员是肯定代贴：放行
+            r = self.run_gate(d, brief("不走自贴原话，走代贴原话"),
+                              "agent-c")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # 反向否定：禁止代贴、走自贴
+            r = self.run_gate(d, brief("禁止代贴原话，走自贴原话"),
+                              "agent-a")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = self.run_gate(d, brief("禁止代贴原话，走自贴原话"),
+                              "agent-c")
+            self.assertEqual(r.returncode, 1)
+            # 后置否定同样不算肯定
+            r = self.run_gate(d, brief("自贴原话不走，走代贴原话"),
+                              "agent-a")
+            self.assertEqual(r.returncode, 1)
+            # 空名单参数错误退出 2，不静默 PASS
+            for members in ("", ",,,", " , "):
+                r = self.run_gate(d, brief("自贴原话"), members)
+                self.assertEqual(r.returncode, 2, members)
+                self.assertNotIn("PASS", r.stdout)
+
+    def test_negation_wordlist_and_suffix_false_positive(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 否定词表补全：不是/无需/无须/不必/不需要 否定自贴，
+            # 能自贴成员一律拦下；同一句对不能自贴成员肯定代贴放行
+            for neg in ("不是", "无需", "无须", "不必", "不需要"):
+                route = f"{neg}自贴原话，走代贴原话"
+                r = self.run_gate(d, brief(route), "agent-a")
+                self.assertEqual(r.returncode, 1, route)
+                self.assertIn("能自贴", r.stdout)
+                r = self.run_gate(d, brief(route), "agent-c")
+                self.assertEqual(r.returncode, 0, route)
+            # 回修误报：否定词管辖改写而非路径本身，肯定代贴不许误拦
+            for route in ("走代贴原话不得改写原文",
+                          "走代贴原话不许改写原文",
+                          "代贴原话禁止改写原文",
+                          "代贴原话不要改写原文"):
+                r = self.run_gate(d, brief(route), "agent-c")
+                self.assertEqual(r.returncode, 0,
+                                 route + r.stdout + r.stderr)
+            # 后置否定直接管辖路径本身仍算否定，不许因收紧而放行
+            for route in ("自贴原话不走，走代贴原话",
+                          "自贴原话不得使用，走代贴原话",
+                          "自贴原话无需，走代贴原话",
+                          "自贴原话被取消，走代贴原话"):
+                r = self.run_gate(d, brief(route), "agent-a")
+                self.assertEqual(r.returncode, 1, route)
+
+    def test_negation_adjacency_and_suffix_words(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 前缀否定补全：勿/请勿/不/不要走/禁止使用 紧邻路径词，
+            # 能自贴成员一律拦下
+            for route in ("勿自贴原话，走代贴原话",
+                          "请勿自贴原话，走代贴原话",
+                          "不自贴原话，走代贴原话",
+                          "不要走自贴原话，走代贴原话",
+                          "禁止使用自贴原话，走代贴原话",
+                          "勿采用自贴原话，走代贴原话",
+                          "不要再走自贴原话，走代贴原话"):
+                r = self.run_gate(d, brief(route), "agent-a")
+                self.assertEqual(r.returncode, 1, route)
+                self.assertIn("能自贴", r.stdout)
+            # 后置否定补全：不采用/不使用/勿用/不要 直接管辖路径
+            for route in ("自贴原话不采用，走代贴原话",
+                          "自贴原话不使用，走代贴原话",
+                          "自贴原话勿用，走代贴原话",
+                          "自贴原话不要，走代贴原话",
+                          "自贴原话不走了，走代贴原话"):
+                r = self.run_gate(d, brief(route), "agent-a")
+                self.assertEqual(r.returncode, 1, route)
+            # 否定词须紧邻路径词：无需管辖犹豫、不否定自贴，不误拦
+            for route, member in (
+                    ("无需犹豫直接自贴原话", "agent-a"),
+                    ("不必犹豫直接自贴原话", "agent-a"),
+                    ("无需犹豫直接代贴原话", "agent-c")):
+                r = self.run_gate(d, brief(route), member)
+                self.assertEqual(r.returncode, 0,
+                                 route + r.stdout + r.stderr)
+
+    def test_negation_wordlist_round4(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 第四轮残留：紧邻否定词补全，能自贴成员一律拦下，
+            # 同一句对不能自贴成员肯定代贴放行
+            for route in ("严禁自贴原话，走代贴原话",
+                          "不准自贴原话，走代贴原话",
+                          "不应该自贴原话，走代贴原话",
+                          "不要写自贴原话，走代贴原话",
+                          "莫要自贴原话，走代贴原话",
+                          "切莫自贴原话，走代贴原话",
+                          "不通过自贴原话，走代贴原话",
+                          "自贴原话不作数，走代贴原话"):
+                r = self.run_gate(d, brief(route), "agent-a")
+                self.assertEqual(r.returncode, 1, route)
+                self.assertIn("能自贴", r.stdout)
+                r = self.run_gate(d, brief(route), "agent-c")
+                self.assertEqual(r.returncode, 0,
+                                 route + r.stdout + r.stderr)
+            # 肯定句不误拦：否定词管辖犹豫/改写而非路径本身
+            for route, member in (
+                    ("无需犹豫直接自贴原话", "agent-a"),
+                    ("不应该犹豫直接自贴原话", "agent-a"),
+                    ("严禁改写原文直接自贴原话", "agent-a"),
+                    ("代贴原话严禁改写原文", "agent-c"),
+                    ("走代贴原话不得改写原文", "agent-c")):
+                r = self.run_gate(d, brief(route), member)
+                self.assertEqual(r.returncode, 0,
+                                 route + r.stdout + r.stderr)
+
+    def test_registry_type_confusion(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad_registries = [
+                [],  # 注册表非对象
+                {"members": [{"name": "agent-a"}]},  # 缺 self_post
+                {"members": [{"name": "agent-a", "self_post": "false"}]},
+                {"members": [{"name": "agent-a", "self_post": 1}]},
+                {"members": "agent-a"},
+                {"members": [{"self_post": True}]},
+                {"members": [{"name": "agent-a", "self_post": True}],
+                 "backup_compute": [{"name": "agent-a"}]},  # 重复登记
+            ]
+            for reg in bad_registries:
+                r = self.run_gate(d, brief("自贴原话"), "agent-a",
+                                  registry_obj=reg)
+                self.assertEqual(r.returncode, 2, reg)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertNotIn("PASS", r.stdout)
+
+    def test_fifo_and_non_utf8(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo = os.path.join(d, "fifo")
+            os.mkfifo(fifo)
+            # 简报为 FIFO：退出 2 不挂死
+            r = self.run_gate(d, "", "agent-a", brief_path=fifo)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
+            # 注册表为 FIFO：退出 2 不挂死
+            r = self.run_gate(d, brief("自贴原话"), "agent-a",
+                              registry_path=fifo)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
+            # 非 UTF-8 简报：退出 2 无回溯
+            bad = os.path.join(d, "bad.md")
+            with open(bad, "wb") as f:
+                f.write(b"\xff\xfe")
+            r = self.run_gate(d, "", "agent-a", brief_path=bad)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
 
 
 class DefaultConfigPath(unittest.TestCase):

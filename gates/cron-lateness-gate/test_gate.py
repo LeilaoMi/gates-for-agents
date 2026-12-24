@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +61,48 @@ class T(unittest.TestCase):
         # 坏行（无时区）与空输入拦截，不冒充全部准时
         self.assertEqual(cli(json.dumps([ROWS[3]])).returncode, 1)
         self.assertEqual(cli("").returncode, 1)
+
+    def test_config_override_and_bad_input(self):
+        gate = os.path.join(HERE, "gate.py")
+        on_time = json.dumps([ROWS[0]])
+        with tempfile.TemporaryDirectory() as d:
+            missing_cfg = os.path.join(d, "no-such-config.json")
+            env = dict(os.environ, GATES_CONFIG=missing_cfg)
+            # --threshold-min 显式覆盖：缺配置也能跑（单测单独跑同理）
+            r = subprocess.run([sys.executable, gate, "--threshold-min",
+                                "30"], input=on_time, capture_output=True,
+                               text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            # 无覆盖且缺配置：用法错误 exit 2，不冒充数据违规 exit 1
+            r = subprocess.run([sys.executable, gate], input=on_time,
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("拦截", r.stderr)
+            # 配置阈值生效：阈值 1 分钟时迟到 5 分钟 --fail-on-late 拦截
+            cfg = os.path.join(d, "config.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                json.dump({"cron_lateness_threshold_minutes": 1}, f)
+            env = dict(os.environ, GATES_CONFIG=cfg)
+            r = subprocess.run([sys.executable, gate, "--fail-on-late"],
+                               input=on_time, capture_output=True,
+                               text=True, env=env)
+            self.assertEqual(r.returncode, 1)
+            # 配置阈值 NaN：用法错误 exit 2
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write('{"cron_lateness_threshold_minutes": NaN}')
+            r = subprocess.run([sys.executable, gate], input=on_time,
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 2)
+            # 非 UTF-8 文件干净 exit 2，不抛 traceback
+            bad = os.path.join(d, "bad.bin")
+            with open(bad, "wb") as f:
+                f.write(b"\xff\xfe")
+            r = subprocess.run([sys.executable, gate, "--threshold-min",
+                                "30", bad], capture_output=True, text=True,
+                               env=dict(os.environ,
+                                        GATES_CONFIG=missing_cfg))
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
 
 
 if __name__ == "__main__":

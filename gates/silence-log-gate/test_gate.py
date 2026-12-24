@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,6 +62,40 @@ class T(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
         self.assertIn("violations=1", r.stdout)
+
+    def test_reason_type_confusion_and_non_utf8(self):
+        m = load()
+        # reason 为数组/对象/数字：记违规，不抛 TypeError 终止扫描，
+        # 后续行仍被扫到（汇总计数完整）
+        for bad_reason in ([], {}, 1, True, None):
+            violations, counts = m.check_lines(
+                [json.dumps({"result": "quiet", "reason": bad_reason}),
+                 json.dumps(GOOD)], "t")
+            self.assertEqual(counts["total"], 2, bad_reason)
+            self.assertTrue(any("reason" in v for v in violations),
+                            bad_reason)
+        gate = os.path.join(HERE, "gate.py")
+        r = subprocess.run([sys.executable, gate],
+                           input='{"result": "quiet", "reason": []}\n',
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("violations=1", r.stdout)
+        # 非 UTF-8 文件：干净退出 2，无回溯
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "bad.jsonl")
+            with open(p, "wb") as f:
+                f.write(b"\xff\xfe\n")
+            r = subprocess.run([sys.executable, gate, p],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
+            # FIFO 不是普通文件：退出 2 不挂死
+            fifo = os.path.join(d, "fifo")
+            os.mkfifo(fifo)
+            r = subprocess.run([sys.executable, gate, fifo],
+                               capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":

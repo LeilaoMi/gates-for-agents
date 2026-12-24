@@ -270,7 +270,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if args == ["--self-test"]:
         sys.exit(self_test())
-    threshold, fail_on_late, files = _config_threshold(), False, []
+    # 先解析参数：--threshold-min 显式覆盖时不读配置，缺配置也能跑；
+    # 无覆盖才读 config，缺/坏配置是用法错误 exit 2，不冒充数据违规。
+    threshold, fail_on_late, files = None, False, []
     i = 0
     while i < len(args):
         if args[i] == "--threshold-min" and i + 1 < len(args):
@@ -294,6 +296,12 @@ if __name__ == "__main__":
         else:
             files.append(args[i])
             i += 1
+    if threshold is None:
+        try:
+            threshold = _config_threshold()
+        except SystemExit as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
     if not valid_threshold(threshold):
         print(f"cron-lateness-gate: 阈值须有限正数，实得 {threshold!r}",
               file=sys.stderr)
@@ -308,7 +316,17 @@ if __name__ == "__main__":
             print(f"cron-lateness-gate: {files[0]} 不存在或不是文件",
                   file=sys.stderr)
             sys.exit(2)
-        raw = path.read_text(encoding="utf-8")
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"cron-lateness-gate: 读不了 {files[0]}（{e}）",
+                  file=sys.stderr)
+            sys.exit(2)
     else:
-        raw = sys.stdin.read()
+        try:
+            raw = sys.stdin.buffer.read().decode("utf-8")
+        except UnicodeDecodeError as e:
+            print(f"cron-lateness-gate: stdin 不是合法 UTF-8（{e}）",
+                  file=sys.stderr)
+            sys.exit(2)
     sys.exit(run(raw, threshold, fail_on_late))

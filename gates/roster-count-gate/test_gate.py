@@ -16,7 +16,7 @@ PENDING = ("pending_total: 2\n- [ ] 到期项甲\n"
 
 class T(unittest.TestCase):
     def run_gate(self, d, roster_text=GOOD_ROSTER, roster_cfg=None,
-                 config="__write__"):
+                 config="__write__", cap=12288, pending_text=PENDING):
         roster_file = os.path.join(d, "roster.md")
         with open(roster_file, "w", encoding="utf-8") as f:
             f.write(roster_text)
@@ -25,14 +25,14 @@ class T(unittest.TestCase):
             f.write("small memory\n")
         pending_file = os.path.join(d, "pending.md")
         with open(pending_file, "w", encoding="utf-8") as f:
-            f.write(PENDING)
+            f.write(pending_text)
         if config == "__write__":
             config = os.path.join(d, "config.json")
             with open(config, "w", encoding="utf-8") as f:
                 json.dump({
                     "roster": roster_cfg or {"core": 2, "blackboard": 1,
                                              "total": 3},
-                    "memory_byte_cap": 12288,
+                    "memory_byte_cap": cap,
                     "memory_file": memory_file,
                     "memory_files": [roster_file],
                     "pending_decisions_file": pending_file,
@@ -73,6 +73,67 @@ class T(unittest.TestCase):
             self.assertEqual(r.returncode, 2)
             self.assertIn("拦截", r.stderr)
 
+
+
+    def test_nonfinite_cap_blocks_as_config_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            for cap in (float("nan"), float("inf"), True, "12288", 0):
+                r = self.run_gate(d, cap=cap)
+                self.assertEqual(r.returncode, 2, repr(cap))
+                self.assertIn("memory_byte_cap", r.stderr)
+
+    def test_historical_scope_does_not_hide_current(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 合法历史行不误报：旧口径与现行同行、旧名单软分隔继承、
+            # 行首日期旧记录、同行核心圈+黑板圈各自对账
+            for text in (
+                    "旧口径 9 名成员；现行核心圈 2 名成员\n"
+                    "黑板圈 1 名成员\n正式成员共 3 名\n",
+                    "旧口径核心圈 9 名，黑板圈 8 名\n" + GOOD_ROSTER,
+                    "2026-12-20 核心圈 9 名成员\n" + GOOD_ROSTER,
+                    "核心圈 2 名成员与黑板圈 1 名成员，合计 3 名成员\n",
+                    "核心圈共 2 名成员，黑板圈共 1 名成员\n",
+                    "核心圈与黑板圈共 3 名成员\n"):
+                r = self.run_gate(d, text)
+                self.assertEqual(r.returncode, 0, text + r.stdout)
+            # 历史标记不罩整行：现行错数、强分隔后错数照拦
+            for text in (
+                    "旧口径 2 名成员；现行核心圈 9 名成员\n",
+                    "旧口径 2 名成员；核心圈 9 名成员\n",
+                    "旧口径 2 名成员，现行核心圈 9 名成员\n"):
+                r = self.run_gate(d, text)
+                self.assertEqual(r.returncode, 1, text)
+                self.assertIn("成员数 9 ≠ 2", r.stdout)
+            # 含调度无静默豁免（SPEC 未写）
+            r = self.run_gate(d, "核心圈 4 名成员（含调度）\n")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("成员数 4 ≠ 2", r.stdout)
+
+    def test_pending_total_required_and_fifo(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_gate(
+                d, pending_text="- [ ] 甲\n## 长期搁置\n- [ ] 乙\n")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("缺 pending_total", r.stdout)
+            # 被扫文件是 FIFO 不得挂死
+            fifo = os.path.join(d, "fifo")
+            os.mkfifo(fifo)
+            memory_file = os.path.join(d, "memory.md")
+            pending_file = os.path.join(d, "pending.md")
+            config = os.path.join(d, "config.json")
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump({"roster": {"core": 2, "blackboard": 1,
+                                      "total": 3},
+                           "memory_byte_cap": 12288,
+                           "memory_file": memory_file,
+                           "memory_files": [fifo],
+                           "pending_decisions_file": pending_file}, f)
+            r = subprocess.run(
+                [sys.executable, os.path.join(HERE, "gate.py")],
+                capture_output=True, text=True, timeout=10,
+                env=dict(os.environ, GATES_CONFIG=config))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("不是普通文件", r.stdout)
 
 if __name__ == "__main__":
     unittest.main()

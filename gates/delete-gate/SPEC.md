@@ -19,7 +19,7 @@ python3 gates/delete-gate/gate.py check <路径>    # 有证明放行
 
 ## 退出码
 
-0 放行（备份成功或有证明）；1 无证明拦截；2 用法错误。
+0 放行（备份成功或有证明）；1 无证明拦截；2 用法错误（源不存在、源或树内含 FIFO/设备等特殊文件、备份 IO 失败、配置非法）。目录路径尾斜杠与无斜杠是同一证明。manifest 损坏/非 UTF-8 不算证明、不崩溃。
 
 ## 边界
 
@@ -27,4 +27,4 @@ python3 gates/delete-gate/gate.py check <路径>    # 有证明放行
 
 ## 配置键
 
-`GATES_HOME`（默认 `~/.gates-for-agents`），备份落在 `$GATES_HOME/delete-backups/`；`config.json` 可选键 `delete_backup_max_age_days`（默认 30，备份证明最大年龄；缺配置文件用默认值，文件损坏 fail-closed）。
+`GATES_HOME`（默认 `~/.gates-for-agents`），备份落在 `$GATES_HOME/delete-backups/`；`config.json` 可选键 `delete_backup_max_age_days`（默认 30，备份证明最大年龄，须为有限正数，NaN/Infinity 报错；缺配置文件用默认值，文件损坏 fail-closed）。证明年龄按备份生成时刻计（`backup` 完成时备份根 mtime 置为当前时间），不继承源文件 mtime，旧源文件也能完成 `backup`。

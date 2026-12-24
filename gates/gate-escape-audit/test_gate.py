@@ -25,6 +25,8 @@ from urllib.parse import urlparse, parse_qs
 mode = os.environ.get("FAKE_GH_MODE", "escape")
 if mode == "fetch-fail":
     sys.exit(3)
+if mode == "sleep":
+    import time; time.sleep(30)
 parsed = urlparse(sys.argv[2])
 path = parsed.path
 page = int(parse_qs(parsed.query).get("page", ["1"])[0])
@@ -173,7 +175,7 @@ class TestPaginationUnit(unittest.TestCase):
 
 
 class T(unittest.TestCase):
-    def run_audit(self, d, mode):
+    def run_audit(self, d, mode, extra_env=None, argv=()):
         wrapper = os.path.join(d, "fake-gh.py")
         with open(wrapper, "w", encoding="utf-8") as f:
             f.write(WRAPPER)
@@ -197,8 +199,11 @@ class T(unittest.TestCase):
                    GATES_REGISTRY=registry, GH_WRAPPER=wrapper,
                    FAKE_GH_MODE=mode)
         env.pop("GH_GATE_BYPASS_REASON", None)
-        return subprocess.run([sys.executable, os.path.join(HERE, "gate.py")],
-                              capture_output=True, text=True, env=env)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, os.path.join(HERE, "gate.py"), *argv],
+            capture_output=True, text=True, env=env, timeout=60)
 
     def test_escape_docs_and_fetch_failure(self):
         with tempfile.TemporaryDirectory() as d:
@@ -385,6 +390,89 @@ class TestHookGuardDiscovered(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("OK", r.stderr)
+
+
+class TestFullReviewFixes(T):
+    """全量审查回修：时间戳、绕过日志退出码、--days、超时/FIFO/输出上限。"""
+
+    def test_evidence_keeps_timestamps(self):
+        gate = _load_gate()
+        gate.FETCH_FAILURES.clear()
+        comments = [{"user": {"login": "a"}, "body": "FAIL",
+                     "created_at": "2026-12-24T02:00:00Z"}]
+        reviews = [{"user": {"login": "b"}, "body": "PASS",
+                    "submitted_at": "2026-12-24T01:00:00Z"}]
+        evidence = gate._evidence(comments, "c") + \
+            gate._evidence(reviews, "r")
+        self.assertEqual([e["created_at"] for e in evidence],
+                         ["2026-12-24T02:00:00Z", "2026-12-24T01:00:00Z"])
+        # merge_decision 按 created_at 排序：旧 PASS 在前、新 FAIL
+        # 在后定最新裁决，不被数组顺序（评论在前审查在后）覆盖
+        ordered = sorted(evidence, key=lambda e: e["created_at"])
+        self.assertEqual([e["body"] for e in ordered], ["PASS", "FAIL"])
+        # 时间戳形态不对登记取数失败，不拿残缺顺序判定
+        bad = gate._evidence(
+            [{"user": {"login": "a"}, "body": "x", "created_at": 5}], "c")
+        self.assertIsNone(bad)
+        self.assertTrue(gate.FETCH_FAILURES)
+
+    def test_bypass_log_counts_as_escape(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "home")
+            os.makedirs(home)
+            with open(os.path.join(home, "bypass.log"), "w",
+                      encoding="utf-8") as f:
+                f.write('{"action": "merge", "reason": "x"}\n')
+            # 纯文档豁免本无逃逸，但绕过日志 1 条须计逃逸 exit 1
+            r = self.run_audit(d, "docs-only")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("绕过日志 1 条", r.stdout)
+            self.assertIn("逃逸 1 个", r.stdout)
+            self.assertIn("bypass.log", r.stdout)
+
+    def test_days_range_validated(self):
+        with tempfile.TemporaryDirectory() as d:
+            for argv in (("--days", "-5"), ("--days", "0"),
+                         ("--days", "99999"), ("--days", "abc")):
+                r = self.run_audit(d, "docs-only", argv=argv)
+                self.assertEqual(r.returncode, 2, argv)
+                self.assertNotIn("逃逸 0", r.stdout, argv)
+
+    def test_wrapper_timeout_is_fetch_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_audit(d, "sleep",
+                               extra_env={"GH_WRAPPER_TIMEOUT": "0.2"})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("超时", r.stderr)
+
+    def test_fifo_registry_rejected_not_hung(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo = os.path.join(d, "registry-fifo")
+            os.mkfifo(fifo)
+            r = self.run_audit(d, "docs-only",
+                               extra_env={"GATES_REGISTRY": fifo})
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("注册表读不了", r.stderr)
+
+    def test_output_cap_is_fetch_failure(self):
+        gate = _load_gate()
+        gate.FETCH_FAILURES.clear()
+        gate.GH_MAX_OUTPUT = 16
+        with tempfile.TemporaryDirectory() as d:
+            wrapper = os.path.join(d, "big.py")
+            with open(wrapper, "w", encoding="utf-8") as f:
+                f.write("import json; print(json.dumps(['x' * 1000]))\n")
+            old = os.environ.get("GH_WRAPPER")
+            os.environ["GH_WRAPPER"] = wrapper
+            try:
+                self.assertIsNone(gate.gh("/repos/o/r/pulls"))
+            finally:
+                if old is None:
+                    os.environ.pop("GH_WRAPPER", None)
+                else:
+                    os.environ["GH_WRAPPER"] = old
+            self.assertTrue(any("超上限" in x
+                                for x in gate.FETCH_FAILURES))
 
 
 if __name__ == "__main__":

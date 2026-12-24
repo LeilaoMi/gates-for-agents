@@ -17,8 +17,9 @@ Fail-closed changes vs original, one per audit root cause:
 
 Absence/silence gates:
 - claim_type "absence": absence_claims required, each entry needs text,
-  searched (non-empty), not_searched (non-empty; full coverage must be
-  written out, e.g. ["none, full coverage: ..."], an empty list is L0), positive_control
+  searched, not_searched (each at least 2 visible chars, see below;
+  full coverage must be
+  written out, e.g. ["none"], an empty list is L0), positive_control
   and stop_rule; any missing piece is L0.
 - claim_type "silence": silence.reason in true-empty/fetch-failed/no-target.
   fetch-failed cannot support a no-anomaly claim (L0). true-empty without a
@@ -81,28 +82,41 @@ def visible_str(v):
     return valid_str(v) and bool(re.sub(r"[​‌‍﻿\s]", "", v))
 
 def meaningful(v):
-    """Absence-field content: >=8 visible chars after zero-width strip."""
+    """Absence-field content: >=2 visible chars after zero-width strip.
+
+    Short but real scopes ("all", "none") are legitimate; only
+    single-char / punctuation-only / zero-width padding is L0.
+    """
     if not valid_str(v):
         return False
-    stripped = re.sub(r"[\u200b\u200c\u200d\ufeff\s]", "", v)
+    stripped = re.sub(
+        r"[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e"
+        r"\u2060-\u2064\u206a-\u206f\ufeff\s]", "", v)
     visible = re.findall(r"[0-9A-Za-z一-鿿]", stripped)
-    return len(visible) >= 8
+    return len(visible) >= 2
 
 def judge(pack):
     if not isinstance(pack, dict):
         return "L0", "pack is not an object"
-    ch = pack.get("channel_health")
+    # channel_health 类型严格：出现就须是字符串，数组等混淆形态判 L0，
+    # 不许 ["known-broken"] 这类写法绕过 known-broken 拦截。
     claim0 = pack.get("claim")
-    if isinstance(claim0, dict) and isinstance(claim0.get("channel_health"), str) and claim0["channel_health"].strip().lower().replace("_","-") == "known-broken":
-        ch = "known-broken"
-    if isinstance(ch, str) and ch.strip().lower().replace("_", "-") == "known-broken":
-        return "L0", "channel known-broken: success prediction blocked"
+    for holder in (pack, claim0 if isinstance(claim0, dict) else {}):
+        if "channel_health" in holder:
+            ch = holder["channel_health"]
+            if not isinstance(ch, str):
+                return "L0", "channel_health malformed (not a string)"
+            if ch.strip().lower().replace("_", "-") == "known-broken":
+                return "L0", "channel known-broken: success prediction blocked"
     claim = pack.get("claim")
     if not isinstance(claim, dict) or not all(valid_str(claim.get(f)) for f in FIELDS):
         return "L0", "claim fields missing/empty/non-string"
     evidence = pack.get("evidence", [])
     pending = pack.get("pending", [])
-    pending_ok = isinstance(pending, list) and all(valid_str(p) for p in pending)
+    # pending 畸形（非数组/条目非字符串）一律 L0，不封顶 L1 放行
+    if not isinstance(pending, list) or not all(
+            valid_str(p) for p in pending):
+        return "L0", "pending malformed (not a list of strings)"
     if not isinstance(evidence, list):
         return "L0", "evidence is not a list"
     aligned = proxy = False
@@ -126,7 +140,7 @@ def judge(pack):
     # malformed criteria fail closed to L0.
     # report_type "screening"/"evaluation" REQUIRES criteria (omitting the
     # field must not bypass the gate); unknown report_type fails closed so
-    # a typo cannot bypass either. Absent report_type = legacy pack.
+    # a typo cannot bypass either. report_type is required: absent is L0.
     # quote authenticity is NOT machine-verifiable here: quote_ref (message
     # id / date / file) is required so a human can audit it; a fabricated
     # quote with a fabricated ref still passes this gate.
@@ -202,13 +216,16 @@ def judge(pack):
             cap_reason = "silence is no-target, nothing was actually observed"
         if reason == "true-empty":
             probe = silence.get("probe")
+            known_item = probe.get("known_item") if isinstance(
+                probe, dict) else None
             probe_ok = (isinstance(probe, dict)
+                        and isinstance(known_item, str)
                         and len(re.findall(r"[0-9A-Za-z一-鿿]",
-                                           probe.get("known_item") or "")) >= 4
+                                           known_item)) >= 4
                         and probe.get("result") == "found")
             if not probe_ok:
                 cap_reason = "true-empty without a found known-item probe"
-    if aligned and pending_ok and not pending and not self_added and not cap_reason:
+    if aligned and not pending and not self_added and not cap_reason:
         return "L2", "aligned evidence on claim path, nothing pending"
     if cap_reason and (aligned or proxy):
         return "L1", cap_reason
@@ -244,12 +261,15 @@ def main():
         try:
             with open(args[0], encoding="utf-8") as f:
                 raw = f.read()
-        except OSError as e:
-            print(f"claim-gate: 读不了 {args[0]}（{e.strerror or e}）",
-                  file=sys.stderr)
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"claim-gate: 读不了 {args[0]}（{e}）", file=sys.stderr)
             return 2
     else:
-        raw = sys.stdin.read()
+        try:
+            raw = sys.stdin.buffer.read().decode("utf-8")
+        except UnicodeDecodeError as e:
+            print(f"claim-gate: stdin 不是合法 UTF-8（{e}）", file=sys.stderr)
+            return 2
     gid = hashlib.sha256(raw.encode()).hexdigest()[:8]
     try:
         pack = json.loads(raw, object_pairs_hook=no_dupes)

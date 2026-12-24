@@ -1,12 +1,14 @@
 """copy-state-gate 对抗测试：完整标记放行，过期/缺字段/现行超龄拦截。
 日期相对注入的 today 计算，不写死会过期的日期。"""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TODAY = date(2030, 1, 15)
@@ -59,22 +61,62 @@ class T(unittest.TestCase):
         violations, _ = m.check_text(marker()[:-1], "t.md", today=TODAY)
         self.assertTrue(any("未在同一行闭合" in v for v in violations))
 
+    def test_fence_length_and_bad_input(self):
+        m = load()
+        # 长围栏内短围栏不闭合：其间过期标记仍是示例豁免
+        text = ("````\n```\nx 〔副本 来源：a 日期：2020-01-01 状态：过期〕\n"
+                "````\n")
+        violations, markers = m.check_text(text, "t.md", today=TODAY)
+        self.assertEqual((violations, markers), ([], 0))
+        # 闭合围栏带信息串不算闭合，其后标记照查
+        text = ("```\nx 〔副本 来源：a 日期：2020-01-01 状态：过期〕\n"
+                "```python\n")
+        violations, _ = m.check_text(text, "t.md", today=TODAY)
+        self.assertTrue(violations)
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "config.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                json.dump({"timezone": "Asia/Shanghai"}, f)
+            env = dict(os.environ, GATES_CONFIG=cfg)
+            gate = os.path.join(HERE, "gate.py")
+            # 非 UTF-8 干净退出 2，不抛 traceback 按违规处理
+            bad = os.path.join(d, "bad.bin")
+            with open(bad, "wb") as f:
+                f.write(b"\xff\xfe")
+            r = subprocess.run([sys.executable, gate, bad],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
+            # 坏 timezone 配置 --self-test 也干净退出 2
+            with open(cfg, "w", encoding="utf-8") as f:
+                json.dump({"timezone": "No/Such_Zone"}, f)
+            r = subprocess.run([sys.executable, gate, "--self-test"],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
+            # 日期口径与门一致：配置时区 Asia/Shanghai 的今天，
+            # 不用系统时区 date.today()（跨时区凌晨会差一天）
+            cfg = os.path.join(d, "config.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                json.dump({"timezone": "Asia/Shanghai"}, f)
+            env = dict(os.environ, GATES_CONFIG=cfg)
+            today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
             good = os.path.join(d, "good.md")
             bad = os.path.join(d, "bad.md")
-            today = date.today().isoformat()
             with open(good, "w", encoding="utf-8") as f:
                 f.write(f"x 〔副本 来源：a 日期：{today} 状态：现行〕\n")
             with open(bad, "w", encoding="utf-8") as f:
                 f.write(f"x 〔副本 来源：a 日期：{today} 状态：过期〕\n")
             gate = os.path.join(HERE, "gate.py")
             r = subprocess.run([sys.executable, gate, good],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 0)
             self.assertIn("violations=0", r.stdout)
             r = subprocess.run([sys.executable, gate, bad],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=env)
             self.assertEqual(r.returncode, 1)
             self.assertIn("violations=1", r.stdout)
 

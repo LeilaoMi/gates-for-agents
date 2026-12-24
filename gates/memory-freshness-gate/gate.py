@@ -163,8 +163,11 @@ def self_test():
             bad.append("fresh 应过")
         with open(mem, "w") as f:
             f.write("x" * 12289)
-        if not check(cfg, at):
-            bad.append("超上限应拦")
+        # 重设 mtime 到 at：否则重写后的真实 mtime 可能在 at 之后，
+        # 断言会因「未来 mtime」违规通过而非真测字节上限（弱验证）
+        os.utime(mem, (at.timestamp(), at.timestamp()))
+        if not any("超上限" in e for e in check(cfg, at)):
+            bad.append("超上限应拦（须命中字节上限违规）")
         with open(mem, "w") as f:
             f.write("x" * 100)
         os.utime(mem, (at.timestamp(), at.timestamp()))

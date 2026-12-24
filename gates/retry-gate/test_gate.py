@@ -62,5 +62,65 @@ class T(unittest.TestCase):
                 0)
 
 
+
+    def test_nonfinite_thresholds(self):
+        m = load()
+        for cfg in ({"retry_window_seconds": float("nan")},
+                    {"retry_window_seconds": float("inf")},
+                    {"retry_limit": float("inf")},
+                    {"retry_limit": float("nan")},
+                    {"retry_changed_limit": True},
+                    {"retry_limit": "2"}):
+            with self.assertRaises(SystemExit, msg=repr(cfg)):
+                m._thresholds(cfg)
+
+    def test_rotation_preserves_recent_history(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["GATES_CONFIG"] = os.path.join(d, "no-config.json")
+            led = os.path.join(d, "ledger.jsonl")
+            import hashlib
+            import json as _json
+            h = hashlib.sha256(b"cmd x").hexdigest()[:16]
+            with open(led, "w", encoding="utf-8") as f:
+                for _ in range(2):
+                    f.write(_json.dumps(
+                        {"ts": 10000, "hash": h, "cmd": "cmd x",
+                         "changed": None}) + "\n")
+                while f.tell() <= 1_000_000:
+                    f.write(_json.dumps(
+                        {"ts": 0, "hash": "0" * 16, "cmd": "y" * 500,
+                         "changed": None}) + "\n")
+            # 轮转后窗口内两次记录仍在，第三次起持续拦截，不被洗白
+            for now in (10001, 10002, 10003):
+                self.assertIsNotNone(m.check("cmd x", ledger=led, now=now))
+
+    def test_malformed_record_and_fifo_block(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["GATES_CONFIG"] = os.path.join(d, "no-config.json")
+            led = os.path.join(d, "ledger.jsonl")
+            for raw in ("[]\n", '{"ts": NaN, "hash": "x"}\n',
+                        '{"ts": "now", "hash": "x"}\n', "not json\n"):
+                with open(led, "w", encoding="utf-8") as f:
+                    f.write(raw)
+                self.assertIsNotNone(
+                    m.check("cmd x", ledger=led, now=1000), raw)
+            os.remove(led)
+            os.mkfifo(led)
+            self.assertIn("不是普通文件",
+                          m.check("cmd x", ledger=led, now=1000))
+
+    def test_cli_changed_missing_arg_is_usage_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, GATES_HOME=d,
+                       GATES_CONFIG=os.path.join(d, "no-config.json"))
+            r = subprocess.run(
+                [sys.executable, os.path.join(HERE, "gate.py"),
+                 "check", "make build", "--changed"],
+                capture_output=True, text=True, env=env, timeout=10)
+            self.assertEqual(r.returncode, 2)
+            self.assertNotIn("Traceback", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

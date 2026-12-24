@@ -19,7 +19,7 @@ PRIVATE = "/repos/exampleowner/example-private/issues"
 
 
 def write_config(d, member_logins="__omit__", projects=None,
-                 authorized_posters="__omit__"):
+                 authorized_posters="__omit__", overrides=None):
     registry = os.path.join(d, "registry.json")
     with open(registry, "w", encoding="utf-8") as f:
         json.dump({"projects": projects or [], "members": []}, f)
@@ -38,6 +38,8 @@ def write_config(d, member_logins="__omit__", projects=None,
         cfg["member_logins"] = member_logins
     if authorized_posters != "__omit__":
         cfg["authorized_posters"] = authorized_posters
+    if overrides:
+        cfg.update(overrides)
     config = os.path.join(d, "config.json")
     with open(config, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
@@ -592,6 +594,200 @@ class BypassAudit(unittest.TestCase):
             with open(log, encoding="utf-8") as f:
                 rows = [json.loads(line) for line in f if line.strip()]
             self.assertEqual(rows[0]["action"], "allow-bare-ref")
+
+
+class ConfigTypeAndCloseAnchor(unittest.TestCase):
+    """全量审查回修：配置数组字符串化静默放行、关单无结论锚点、
+    labels 数组误报、合并证据作者大小写、配置类型 traceback。"""
+
+    def close(self, m, author, inner):
+        body = "[MemberA] 原话\n" + original_block(inner)
+        return m.gate_write(
+            "PATCH", "/repos/%s/issues/9" % BLACKBOARD,
+            json.dumps({"state": "closed"}),
+            lambda p: (200, [{"user": {"login": author}, "body": body}]))
+
+    def test_string_config_fails_closed_not_charset(self):
+        with tempfile.TemporaryDirectory() as d:
+            # own_authors/members 写成字符串：不得拆成字符集让
+            # 单字符账号 e / 成员头 M 冒充，须 SystemExit 明确报错
+            m = load_in(d, overrides={"own_authors": "example-agent",
+                                      "members": "MemberA"})
+            with self.assertRaises(SystemExit):
+                self.close(m, "e", "裁决：PASS\n结论原文。")
+            # own_interface_domains 写成数字：SystemExit 而非 TypeError
+            m = load_in(d, overrides={"own_interface_domains": 5})
+            with self.assertRaises(SystemExit):
+                m.gate_write("POST", PUBLIC, payload("clean body"),
+                             lambda p: (404, None))
+            # private_repos/known_repos/blackboard_repo 类型错同样拦
+            for overrides in ({"private_repos": "exampleowner/x"},
+                              {"known_repos": "exampleowner/x"},
+                              {"blackboard_repo": 7},
+                              {"members": ["MemberA", 3]},
+                              {"own_authors": []}):
+                m = load_in(d, overrides=overrides)
+                with self.assertRaises(SystemExit, msg=str(overrides)):
+                    m.gate_write("POST", PUBLIC, payload("clean body"),
+                                 lambda p: (404, None))
+
+    def test_close_needs_conclusion_anchor(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, member_logins={"MemberA": "member-a-login"})
+            # 闲聊块、否定语境「还没做结论/结论待定」不能关单
+            for inner in ("今天天气不错，还没做结论",
+                          "随便聊聊，明天再看",
+                          "结论待定，先放着",
+                          "尚未裁决，等数据"):
+                blocked = self.close(m, "member-a-login", inner)
+                self.assertIsNotNone(blocked, inner)
+                self.assertIn("结论锚点", blocked, inner)
+            # 正常结论原话（含裁决/PASS/FAIL/结论字样）不误拦
+            for inner in ("裁决：PASS\n独立审查结论原文。",
+                          "裁决：FAIL，阻塞未修",
+                          "结论：修好了，可以关单",
+                          "PASS\n全部检查通过",
+                          "最终结论是放行，证据齐全"):
+                self.assertIsNone(
+                    self.close(m, "member-a-login", inner), inner)
+
+    def test_close_anchor_clause_negation_and_word_boundary(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, member_logins={"MemberA": "member-a-login"})
+            # 子句级长否定、英文子串、非结论语境：都不能关单
+            for inner in ("还没有做出过任何裁决，先这样",
+                          "还没有做出过任何结论",
+                          "未曾在任何时候给出过裁决",
+                          "尚未形成最终结论",
+                          "结论尚未给出",
+                          "本次改动只涉及 PASSWORD 配置",
+                          "FAILURE 模式说明",
+                          "结论贴回路径: /x",
+                          "结论贴回路径：自贴原话，先贴原话",
+                          "结论摘要：已通过",
+                          "等复审后再裁决"):
+                blocked = self.close(m, "member-a-login", inner)
+                self.assertIsNotNone(blocked, inner)
+                self.assertIn("结论锚点", blocked, inner)
+            # 正常结论原话不误拦（含否定别的宾语、CJK 紧贴 PASS）
+            for inner in ("裁决：PASS\n独立审查结论原文。",
+                          "裁决：FAIL，阻塞未修",
+                          "结论：修好了，可以关单",
+                          "PASS+NOTES 全部通过",
+                          "无阻塞，裁决：PASS",
+                          "没有阻塞的结论是放行",
+                          "未发现问题，结论：PASS",
+                          "结论：未发现阻塞",
+                          "复审PASS，可以关"):
+                self.assertIsNone(
+                    self.close(m, "member-a-login", inner), inner)
+
+    def test_close_anchor_separator_and_long_negation(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, member_logins={"MemberA": "member-a-login"})
+            # 否定/非结论后缀跳过 ：:（( 前导符号与空白，与紧贴同口径
+            for inner in ("结论：待定", "裁决：待定", "结论:待定",
+                          "结论（待定）", "结论 (pending)",
+                          "结论：pending", "裁决：pending",
+                          "结论：贴回路径 /tmp/x",
+                          "结论 贴回路径 /tmp/x",
+                          "结论：路径 /tmp/x",
+                          "结论（贴回路径）",
+                          # 子句级长否定不设距离上限（原 24 字窗口外）
+                          "我目前还没有任何足够可靠并且经过双方确认"
+                          "可以用来对外正式表达最终结论的材料"):
+                blocked = self.close(m, "member-a-login", inner)
+                self.assertIsNotNone(blocked, inner)
+                self.assertIn("结论锚点", blocked, inner)
+            # 正常裁决不误拦：冒号/括号后是 PASS/FAIL/实质结论
+            for inner in ("裁决：PASS", "结论：PASS", "结论（PASS）",
+                          "裁决（FAIL）", "结论：未发现阻塞",
+                          "没有发现任何阻塞问题并且证据已经全部"
+                          "齐全结论：PASS"):
+                self.assertIsNone(
+                    self.close(m, "member-a-login", inner), inner)
+
+    def test_close_anchor_pending_variants_and_flow_prefix(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, member_logins={"MemberA": "member-a-login"})
+            # 第四轮残留：系词/副词、前导符号、待定同义词、流程前缀
+            # 形态与紧贴形态同口径，都不能关单
+            for inner in ("结论为待定", "结论尚待确认", "结论：暂定",
+                          "结论：TBD", "结论：待给出", "结论：待完善",
+                          "结论【待定】", "结论——待定", "结论=待定",
+                          "结论：请贴回路径 /tmp/x",
+                          "结论：待贴回路径",
+                          "结论：请贴回原话",
+                          # 长否定含「的」无例外，照拦
+                          "还没有任何经过确认的结论",
+                          "我还没有任何经过确认的结论"):
+                blocked = self.close(m, "member-a-login", inner)
+                self.assertIsNotNone(blocked, inner)
+                self.assertIn("结论锚点", blocked, inner)
+            # 正常结论不误拦（系词后是实质结论、否定别的宾语）
+            for inner in ("裁决：PASS", "结论：已修复",
+                          "结论为已修复", "结论是放行",
+                          "没有阻塞的结论是放行"):
+                self.assertIsNone(
+                    self.close(m, "member-a-login", inner), inner)
+
+    def test_labels_array_payload_not_misreported(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d)
+            labels = ["swarm", "agent:membera"]
+            ok_fetch = lambda p: (200, {"body": valid_brief(),
+                                        "labels": labels})
+            # GitHub labels 端点标准数组请求体：合格简报放行
+            self.assertIsNone(m.gate_write(
+                "POST", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps(labels), ok_fetch))
+            self.assertIsNone(m.gate_write(
+                "PUT", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps(labels), ok_fetch))
+            # 数组形态派活但现单简报不合格：照拦，不因数组绕过
+            bad_fetch = lambda p: (200, {"body": "不合格", "labels": labels})
+            blocked = m.gate_write(
+                "POST", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps(labels), bad_fetch)
+            self.assertIsNotNone(blocked)
+            self.assertIn("派活简报不合格", blocked)
+            # 非派活标签数组直接放行（不查简报、不误报 payload 形态）
+            self.assertIsNone(m.gate_write(
+                "POST", "/repos/%s/issues/9/labels" % BLACKBOARD,
+                json.dumps(["bug"]), lambda p: (404, None)))
+
+    def test_newer_fail_not_overridden_by_older_pass(self):
+        # 旧 PASS（审查数组在后）不得覆盖新 FAIL（评论在前）：
+        # merge_decision 必须按 created_at 定最新裁决
+        with tempfile.TemporaryDirectory() as d:
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": "member-a-login"})
+            fail_new = {"user": {"login": "example-agent"},
+                        "body": evidence_body(verdict="FAIL"),
+                        "created_at": "2026-12-24T02:00:00Z"}
+            pass_old = {"user": {"login": "example-agent"},
+                        "body": evidence_body(),
+                        "created_at": "2026-12-24T01:00:00Z"}
+            # 黑板上须同时有两份原话块，fetch 按评论 id 区分不了，
+            # 用含两块的黑板正文满足哈希核对
+            board = evidence_body(verdict="FAIL") + "\n" + evidence_body()
+            blocked = try_merge(m, merge_fetch(
+                comments=[fail_new, pass_old], blackboard_body=board))
+            self.assertIsNotNone(blocked)
+            self.assertIn("FAIL", blocked)
+
+    def test_evidence_author_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as d:
+            # config 写 ExampleOwner，GitHub login 返回小写：
+            # 合并证据不得因大小写被丢弃（与关单门口径一致）
+            m = load_in(d, projects=T1_PROJECTS,
+                        member_logins={"MemberA": "member-a-login"},
+                        overrides={"own_authors": ["ExampleOwner"]})
+            comments = [{"user": {"login": "exampleowner"},
+                         "body": evidence_body(),
+                         "created_at": "2026-12-24T00:00:00Z"}]
+            self.assertIsNone(try_merge(m, merge_fetch(
+                comments=comments, blackboard_author="exampleowner")))
 
 
 if __name__ == "__main__":

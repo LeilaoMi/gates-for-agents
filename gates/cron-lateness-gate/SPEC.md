@@ -21,7 +21,7 @@ cat runs.jsonl | python3 gates/cron-lateness-gate/gate.py
 
 ## 退出码
 
-0 正常；1 有 bad 行或空输入（加 `--fail-on-late` 时有迟到/没到也退出 1）；2 用法错误（阈值非有限正数、多文件参数、文件不存在等）。
+0 正常；1 有 bad 行或空输入（加 `--fail-on-late` 时有迟到/没到也退出 1）；2 用法错误（阈值非有限正数、缺/坏配置且无 `--threshold-min` 覆盖、多文件参数、文件不存在/非普通文件/非 UTF-8 等）。
 
 ## 边界
 
@@ -29,4 +29,4 @@ cat runs.jsonl | python3 gates/cron-lateness-gate/gate.py
 
 ## 配置键
 
-阈值读 config.json 的 cron_lateness_threshold_minutes，缺配置 fail-closed；--threshold-min 可显式覆盖。
+阈值读 config.json 的 cron_lateness_threshold_minutes，缺配置 fail-closed（exit 2）；--threshold-min 可显式覆盖，覆盖时不读配置，缺配置也能跑。

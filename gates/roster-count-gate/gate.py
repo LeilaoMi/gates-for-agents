@@ -6,9 +6,11 @@
 - memory_byte_cap / memory_file：记忆文件字节上限
 - memory_files：要扫的常驻文件清单
 - pending_decisions_file：待拍板注册表（到期 + 搁置 = 总数，机械重算）
-历史语境（带日期的旧记录）由人工裁决，脚本只列候选。
+历史豁免只罩被历史标记管辖的数字，不罩整行；含调度无豁免；
+注册表缺 pending_total 声明即报。
 用法：gate.py [--help]
 """
+import math
 import os
 import re
 import sys
@@ -33,7 +35,83 @@ def _load_gate_config(required=("roster.core", "roster.blackboard",
     return mod.load(required=list(required))
 
 
+
 MEMBER_RE = re.compile(r"(\d+)\s*名(?:成员|正式)?")
+HISTORY_RE = re.compile(r"历史口径|旧口径|当时为|原为|曾为")
+CURRENT_RE = re.compile(r"现行|现在|目前|现已")
+STRONG_DELIM = "；;。"
+SOFT_DELIM = "，,、"
+
+
+def _clause_bounds(line, pos, delims):
+    start = max(line.rfind(c, 0, pos) for c in delims) + 1
+    ends = [line.find(c, pos) for c in delims]
+    ends = [e for e in ends if e != -1]
+    return start, (min(ends) if ends else len(line))
+
+
+def _is_historical(line, m):
+    """历史豁免只罩住被历史标记管辖的那个数字，不罩整行。
+
+    强分隔（；。)重置语境；软分隔（，、)内的名单继承历史语境，
+    直到现行/现在/目前/现已出现为止。行首日期、数字后括号日期
+    只豁免其所在子句的数字，现行标记在数字前出现则不豁免。
+    """
+    strong_start, _ = _clause_bounds(line, m.start(), STRONG_DELIM)
+    prefix = line[strong_start:m.start()]
+    hist = [x.start() for x in HISTORY_RE.finditer(prefix)]
+    cur = [x.start() for x in CURRENT_RE.finditer(prefix)]
+    if cur and (not hist or cur[-1] > hist[-1]):
+        return False
+    if hist:
+        return True
+    if re.match(r"[ \t\u3000]{0,16}-?[ \t\u3000]{0,16}20\d\d-\d\d-\d\d",
+                line[strong_start:]):
+        return True
+    # 数字后同子句括号日期 / 历史标记（父注式），且数字前无现行标记
+    _, clause_end = _clause_bounds(line, m.start(), STRONG_DELIM + SOFT_DELIM)
+    suffix = line[m.end():clause_end]
+    nxt = MEMBER_RE.search(suffix)
+    if nxt:
+        suffix = suffix[:nxt.start()]
+    if HISTORY_RE.search(suffix):
+        return True
+    return bool(re.search(r"（20\d\d-\d\d-\d\d[^）]{0,256}）", suffix))
+
+
+def _expected(line, m, core, blackboard, total):
+    """按数字就近的圈名定期望；共/合计/总数管辖时按总数。"""
+    strong_start, _ = _clause_bounds(line, m.start(), STRONG_DELIM)
+    prefix = line[strong_start:m.start()]
+    core_at = prefix.rfind("核心圈")
+    bb_at = prefix.rfind("黑板圈")
+    last_circle = max(core_at, bb_at)
+    tail = prefix[last_circle:] if last_circle != -1 else prefix
+    if re.search(r"合计|总计|总数", tail):
+        return total
+    # 「核心圈共 2 名」是核心圈的数；「核心圈与黑板圈共 3 名」、或
+    # 前面已报过数再以分隔引出「共 N 名」才是总数
+    if "共" in tail and last_circle != -1:
+        before_gong = prefix[:prefix.rfind("共")]
+        joined = core_at != -1 and bb_at != -1 \
+            and not MEMBER_RE.search(before_gong)
+        attached = bool(re.fullmatch(r"(?:核心圈|黑板圈)共有?\s*", tail))
+        if joined or (not attached and MEMBER_RE.search(before_gong)):
+            return total
+    if last_circle != -1:
+        return core if core_at > bb_at else blackboard
+    # 圈名在数字后（父注式）：看同子句、下一个数字之前
+    _, clause_end = _clause_bounds(line, m.start(), STRONG_DELIM + SOFT_DELIM)
+    suffix = line[m.end():clause_end]
+    nxt = MEMBER_RE.search(suffix)
+    if nxt:
+        suffix = suffix[:nxt.start()]
+    if "核心圈" in suffix and "黑板圈" not in suffix:
+        return core
+    if "黑板圈" in suffix and "核心圈" not in suffix:
+        return blackboard
+    return total
+
 
 
 def main(argv=None):
@@ -50,6 +128,21 @@ def main(argv=None):
         print(e, file=sys.stderr)
         return 2
     roster = cfg["roster"]
+    if not isinstance(roster, dict) \
+            or not isinstance(cfg["memory_file"], str) \
+            or not isinstance(cfg["memory_files"], list) \
+            or not all(isinstance(p, str) for p in cfg["memory_files"]) \
+            or not isinstance(cfg["memory_byte_cap"], (int, float)) \
+            or isinstance(cfg["memory_byte_cap"], bool) \
+            or not math.isfinite(cfg["memory_byte_cap"]) \
+            or cfg["memory_byte_cap"] <= 0 \
+            or (cfg.get("pending_decisions_file") is not None
+                and not isinstance(cfg["pending_decisions_file"], str)):
+        print("roster-count-gate 拦截：配置类型非法（roster/memory_file/"
+              "memory_files/pending_decisions_file 须为对象/字符串/字符串"
+              f"清单，memory_byte_cap 须为有限正数），实得 roster={roster!r} "
+              f"memory_byte_cap={cfg['memory_byte_cap']!r}", file=sys.stderr)
+        return 2
     core, blackboard, total = roster["core"], roster["blackboard"], roster["total"]
     problems = []
     if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
@@ -60,46 +153,44 @@ def main(argv=None):
                         f"{blackboard} != total {total}")
     files = [os.path.expanduser(p) for p in cfg["memory_files"]]
     for path in files:
-        if not os.path.exists(path):
-            problems.append(f"缺文件 {path}")
+        if not os.path.isfile(path):
+            problems.append(f"缺文件或不是普通文件 {path}")
             continue
-        with open(path, encoding="utf-8") as f:
-            lines = f.readlines()
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.readlines()
         for i, line in enumerate(lines, 1):
-            if re.search(r"历史口径|旧口径|当时为|原为|曾为", line) or \
-                    re.match(r"[ \t\u3000]{0,16}-?[ \t\u3000]{0,16}20\d\d-\d\d-\d\d", line) or \
-                    re.search(r"（20\d\d-\d\d-\d\d[^）]{0,256}）[ \t\u3000]{0,16}$",
-                              line.strip()) and "现行" not in line:
-                continue  # 明示历史语境才豁免，带日期不豁免
             for m in MEMBER_RE.finditer(line):
                 n = int(m.group(1))
-                if "含调度" in line and n == total + 1:
-                    continue
                 if any(r.start() <= m.start() < r.end()
                        for r in re.finditer(r"\d+\s*[–—-]\s*\d+\s*名", line)):
                     continue  # 抽 2–3 名这类区间不是名册数
-                expected = core if "核心圈" in line and "黑板" not in line else \
-                    blackboard if "黑板圈" in line and "核心" not in line \
-                    else total
-                if n != expected and ("成员" in line or "核心圈" in line
-                                      or "黑板圈" in line
-                                      or "agent swarm" in line):
+                if _is_historical(line, m):
+                    continue
+                clause_start, clause_end = _clause_bounds(
+                    line, m.start(), STRONG_DELIM + SOFT_DELIM)
+                clause = line[clause_start:clause_end]
+                if not ("成员" in clause or "核心圈" in clause
+                        or "黑板圈" in clause or "agent swarm" in clause
+                        or "成员" in m.group(0)):
+                    continue
+                expected = _expected(line, m, core, blackboard, total)
+                if n != expected:
                     problems.append(
                         f"{os.path.basename(path)}:{i} 成员数 {n} ≠ {expected}: "
                         f"{line.strip()[:70]}")
     memory_file = os.path.expanduser(cfg["memory_file"])
     cap = cfg["memory_byte_cap"]
-    size = os.path.getsize(memory_file) if os.path.exists(memory_file) else -1
+    size = os.path.getsize(memory_file) if os.path.isfile(memory_file) else -1
     if size < 0:
-        problems.append(f"缺记忆文件 {memory_file}")
+        problems.append(f"缺记忆文件或不是普通文件 {memory_file}")
     elif size > cap:
         problems.append(f"{os.path.basename(memory_file)} {size} 字节 > {cap} 上限")
     reg_path = os.path.expanduser(
         cfg.get("pending_decisions_file")
         or os.path.join(os.environ.get("GATES_HOME", "~/.gates-for-agents"),
                         "pending-decisions.md"))
-    if not os.path.exists(reg_path):
-        problems.append("待拍板注册表缺失")
+    if not os.path.isfile(reg_path):
+        problems.append("待拍板注册表缺失或不是普通文件")
         sched = parked = 0
     else:
         with open(reg_path, encoding="utf-8") as f:
@@ -113,7 +204,10 @@ def main(argv=None):
                 r"^- \[ \]", reg.split("## 长期搁置")[1].split("## 已关闭")[0],
                 re.M))
             total_m = re.search(r"pending_total:\s*(\d+)", reg)
-            if total_m and int(total_m.group(1)) != sched + parked:
+            if not total_m:
+                problems.append("注册表缺 pending_total 声明，"
+                                "总数无从对账")
+            elif int(total_m.group(1)) != sched + parked:
                 problems.append(f"注册表总数对不上：声明 {total_m.group(1)} "
                                 f"≠ {sched}+{parked}")
     print(f"roster-count-gate: members_expected={total} memory_bytes={size} "

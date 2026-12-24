@@ -66,5 +66,57 @@ class T(unittest.TestCase):
                 m.assert_fresh_snapshot("stale-service")
 
 
+
+    def test_nonfinite_future_and_fifo(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "home")
+            config = os.path.join(d, "config.json")
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump({"prod_snapshot_max_age_seconds": 3600}, f)
+            os.environ["GATES_HOME"] = home
+            os.environ["GATES_CONFIG"] = config
+            spec = importlib.util.spec_from_file_location(
+                "prod_gate2", os.path.join(HERE, "gate.py"))
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            env = dict(os.environ, GATES_HOME=home, GATES_CONFIG=config)
+
+            def cli(name):
+                return subprocess.run(
+                    [sys.executable, os.path.join(HERE, "gate.py"),
+                     "check", name],
+                    capture_output=True, text=True, env=env, timeout=10)
+
+            m.save_snapshot("svc", {"a": 1}, source="GET example")
+            path = m._path("svc")
+            with open(path, encoding="utf-8") as f:
+                good = json.load(f)
+            # 配置 NaN/Infinity/布尔不得使阈值失效
+            for raw in ('{"prod_snapshot_max_age_seconds": NaN}',
+                        '{"prod_snapshot_max_age_seconds": Infinity}',
+                        '{"prod_snapshot_max_age_seconds": true}'):
+                with open(config, "w", encoding="utf-8") as f:
+                    f.write(raw)
+                self.assertEqual(cli("svc").returncode, 1, raw)
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump({"prod_snapshot_max_age_seconds": 3600}, f)
+            # 传参 NaN/Infinity 同样拦截
+            for bad in (float("nan"), float("inf"), True):
+                with self.assertRaises(SystemExit):
+                    m.assert_fresh_snapshot("svc", max_age=bad)
+            # 未来时间一律拦截（SPEC 无容差），时间戳非有限/非数值拦截
+            for fetched in (time.time() + 30, float("nan"),
+                            float("inf"), True, "now"):
+                snap = dict(good, fetched_at=fetched)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(snap, f)
+                self.assertEqual(cli("svc").returncode, 1, repr(fetched))
+            # FIFO 快照不得挂死，受控拦截
+            os.remove(path)
+            os.mkfifo(path)
+            r = cli("svc")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("不是普通文件", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

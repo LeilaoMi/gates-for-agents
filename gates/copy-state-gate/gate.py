@@ -116,20 +116,24 @@ def check_text(text, source, today=None, max_age_days=None):
     if max_age_days is None:
         max_age_days = max_current_age_days(cfg)
     lines = text.splitlines()
-    # 围栏预扫：只有闭合代码块（``` 或 ~~~，同型闭合）内的行豁免；
+    # 围栏预扫（CommonMark 口径）：只有闭合代码块内的行豁免；
+    # 闭合围栏须同型、长度 >= 开围栏且不带信息串，短围栏关不了长围栏；
     # 未闭合围栏本身违规，其后标记按真实标记查
     exempt = set()
-    fence_start, fence_char = None, None
+    fence_start, fence_char, fence_len = None, None, 0
     for lineno, line in enumerate(lines, 1):
-        stripped = line.strip()
-        for ch in ("`", "~"):
-            if stripped.startswith(ch * 3):
-                if fence_start is None:
-                    fence_start, fence_char = lineno, ch
-                elif fence_char == ch:
-                    exempt.update(range(fence_start, lineno + 1))
-                    fence_start, fence_char = None, None
-                break
+        m = re.match(r"(`{3,}|~{3,})(.*)$", line.strip())
+        if not m:
+            continue
+        fence, info = m.group(1), m.group(2)
+        if fence_start is None:
+            if fence[0] == "`" and "`" in info:
+                continue  # 反引号围栏信息串不得含反引号，不是围栏
+            fence_start, fence_char, fence_len = lineno, fence[0], len(fence)
+        elif (fence[0] == fence_char and len(fence) >= fence_len
+              and not info.strip()):
+            exempt.update(range(fence_start, lineno + 1))
+            fence_start, fence_char, fence_len = None, None, 0
     if fence_start is not None:
         violations.append(
             f"{source}:{fence_start} 代码块未闭合，其后标记按真实标记查")
@@ -211,8 +215,12 @@ def run(paths):
         if not path.is_file():
             print(f"copy-state-gate: {p} 不存在或不是文件", file=sys.stderr)
             return 2
-        violations, markers = check_text(
-            path.read_text(encoding="utf-8"), str(path))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"copy-state-gate: 读不了 {p}（{e}）", file=sys.stderr)
+            return 2
+        violations, markers = check_text(text, str(path))
         all_violations.extend(violations)
         total_markers += markers
     for v in all_violations:
@@ -292,14 +300,15 @@ if __name__ == "__main__":
     if args in (["--help"], ["-h"]):
         print(__doc__)
         sys.exit(0)
-    if args == ["--self-test"]:
-        sys.exit(self_test())
-    if any(a.startswith("-") for a in args):
+    if any(a.startswith("-") and a != "--self-test" for a in args):
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     try:
-        paths = args or default_files()
-        code = run(paths)
+        if args == ["--self-test"]:
+            code = self_test()
+        else:
+            paths = args or default_files()
+            code = run(paths)
     except SystemExit as e:
         print(e, file=sys.stderr)
         sys.exit(2)
