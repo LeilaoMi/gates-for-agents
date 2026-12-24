@@ -61,5 +61,9 @@
   "retry_changed_limit": 3,
   "authorized_posters": [
     "dispatcher-bot"
-  ]
+  ],
+  "live_state_file": "~/.gates-for-agents/live-state.md",
+  "diary_dir": "~/memory",
+  "memory_reconcile_max_age_days": 1,
+  "memory_mtime_max_age_hours": 36
 }
