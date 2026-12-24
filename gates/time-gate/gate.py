@@ -3,7 +3,7 @@
 
 扫门禁脚本与测试里的日期字面量：20xx-xx-xx 早于今天且不在注释/文档
 「历史/旧错/标本」语境，列为候选。带 # time-gate:allow 的行豁免。
-用法：time-gate.py [文件...]   # 无参数扫 ~/workspace/bin/*gate*.py
+用法：time-gate.py [文件...]   # 无参数扫 *gate*.py
 """
 import datetime
 import glob
@@ -43,7 +43,7 @@ def scan(paths, today=None):
 
 def main():
     paths = sys.argv[1:] or sorted(
-        glob.glob(os.path.expanduser("~/workspace/bin/*gate*.py")))
+        glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","*","gate.py")))
     problems = scan(paths)
     print(f"time-gate: files={len(paths)} problems={len(problems)}")
     for p in problems:
