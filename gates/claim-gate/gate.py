@@ -16,7 +16,7 @@ Fail-closed changes vs original, one per audit root cause:
    half-printed verdict. Duplicate JSON keys yield L0.
 5. subject/pending sanitized so output cannot forge a gate line.
 
-Absence/silence gates (the owner approved 2026-12-24, design borrowed from
+Absence/silence gates (owner approved 2026-12-24, design borrowed from
 25ch vm-board threads #14088/#12140, untested upstream, we measure):
 - claim_type "absence": absence_claims required, each entry needs text,
   searched (non-empty), not_searched (non-empty; full coverage must be
@@ -121,8 +121,8 @@ def judge(pack):
                 proxy = True
         elif ev.get("subject") == claim["subject"]:
             proxy = True
-    # Criteria-source gate (the owner approved 2026-12-23, night review #71):
-    # screening/evaluation criteria must trace to the owner's own words.
+    # Criteria-source gate (owner approved 2026-12-23, night review #71):
+    # screening/evaluation criteria must trace to owner's own words.
     # criteria: [{text, source: "owner-quote"|"self-added", quote, quote_ref}]
     # self-added criteria cap at L1 and must be flagged in the report;
     # malformed criteria fail closed to L0.
@@ -215,7 +215,7 @@ def judge(pack):
     if cap_reason and (aligned or proxy):
         return "L1", cap_reason
     if self_added and (aligned or proxy):
-        return "L1", "self-added criteria unconfirmed by the owner: " + "; ".join(self_added)
+        return "L1", "self-added criteria unconfirmed by owner: " + "; ".join(self_added)
     if aligned or proxy:
         return "L1", "only proxy-path/misaligned evidence or pending remains"
     return "L0", "no aligned evidence"
