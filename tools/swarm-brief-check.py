@@ -13,6 +13,7 @@
 退出码：0 合格 / 1 不合格 / 2 用法错误。
 """
 import re
+import os
 import sys
 
 REQUIRED = [
@@ -55,7 +56,11 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         print("用法: swarm-brief-check.py <简报文件>")
         sys.exit(2)
-    with open(sys.argv[1], encoding="utf-8") as f:
+    brief = os.path.realpath(sys.argv[1])
+    if not os.path.isfile(brief):
+        print("简报文件不存在或不是普通文件")
+        sys.exit(2)
+    with open(brief, encoding="utf-8") as f:
         missing = check(f.read())
     total = len(REQUIRED) + len(HEADINGS)
     if missing:
