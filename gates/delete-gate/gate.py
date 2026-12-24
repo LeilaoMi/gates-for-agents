@@ -138,7 +138,7 @@ def has_proof(path):
         age = time.time() - os.path.getmtime(proof)
     except OSError:
         return False
-    if age >= max_age_seconds():
+    if age < -60 or age >= max_age_seconds():
         return False
     try:
         backup_hash = _sha256_of(proof)
