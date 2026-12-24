@@ -2,7 +2,7 @@
 """rule-ledger-gate: 规则加一删一 + 墓碑降级门。
 
 设计借鉴 25ch vm 板规则降级帖，未经上游实测，我们自己量：
-- 台账 ~/.gates-for-agents/rule-ledger.md，基线 2026-12-24；
+- 台账默认当前目录 rule-ledger.md（GATE_RULE_LEDGER 可改），基线 2026-12-24；
   基线前日期的 [add] 不要求配对，基线当日及之后要求
 - 每条须配对的 [add] 须有「配对降级：<规则名>」且与某条 [demote]
   条目名全等（子串不算），配对一对一：一条 demote 最多配一条 add，
@@ -23,7 +23,7 @@
 - 缩进条目照常识别计数；闭合代码块内示例不计，未闭合代码块本身
   违规且其后条目按真实条目计数，不许借未闭合围栏隐形
 
-用法: rule-ledger-gate.py [ledger.md]   默认 ~/.gates-for-agents/rule-ledger.md
+用法: rule-ledger-gate.py [ledger.md]   默认当前目录 rule-ledger.md
       rule-ledger-gate.py --self-test
 退出码: 0 全过 / 1 有违规 / 2 用法错误
 """
@@ -85,7 +85,11 @@ ZERO_WIDTH = re.compile(r"[​‌‍﻿\s]")
 
 
 def beijing_today():
-    return datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    try:
+        return datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    except Exception:
+        from datetime import timezone, timedelta
+        return datetime.now(timezone(timedelta(hours=8))).date()
 
 
 def valid_date(text):
@@ -219,6 +223,7 @@ def check_text(text, source):
 
 
 def run(paths):
+    _ow()  # 入口强制配置 fail-closed，空台账也不放行
     all_violations, totals = [], {"add": 0, "demote": 0}
     for p in paths:
         path = Path(p).expanduser()
