@@ -15,6 +15,12 @@ per_page=100&page=N 全遍历，直到某页不足 100 条；最多 MAX_PAGES �
 不是列表、列表单项不是 dict、关键字段形态不对，一律登记
 FETCH_FAILURES 并计入覆盖「失败」，不静默跳过。
 
+文件清单完整性：GitHub PR 文件接口最多返回 3000 个文件，短页结束
+不证明清单完整。每个合并 PR 另取 PR 详情的 changed_files 权威总数
+与 files 清单条数对账：总数取不到/形态不对/与清单条数不一致
+（含 changed_files>3000 清单必然截断），登记取数失败，该 PR 不做
+纯文档豁免、不计已查。
+
 覆盖计数口径（打印时同行给出，分解须对账）：
 - 应查：窗口内识别到的待判对象 = T1/T2 仓合并 PR + 黑板关闭 issue
   （含形态损坏、无法判定窗口的对象，宁可多计不漏计）；
@@ -240,6 +246,36 @@ def main(argv=None):
             files = gh_list(f"/repos/{repo}/pulls/{num}/files",
                             f"{repo}#{num} files")
             if files is None:
+                failed += 1
+                continue
+            # 文件清单完整性对账：PR 文件接口上限 3000，短页不证明完整；
+            # 拿 PR 详情 changed_files 权威总数核条数，不一致即截断/取数
+            # 失败，不做纯文档豁免、不计已查。
+            failures_before = len(FETCH_FAILURES)
+            detail = gh(f"/repos/{repo}/pulls/{num}")
+            total = detail.get("changed_files") \
+                if isinstance(detail, dict) else None
+            if detail is None:
+                if len(FETCH_FAILURES) == failures_before:
+                    FETCH_FAILURES.append(
+                        f"{repo}#{num} PR 详情取数返回 None 且未登记原因，"
+                        "文件清单完整性无法证明，按取数失败处理")
+                failed += 1
+                continue
+            if not isinstance(total, int) or isinstance(total, bool) \
+                    or total < 0:
+                FETCH_FAILURES.append(
+                    f"{repo}#{num} PR 详情 changed_files 形态不对"
+                    f"（{total!r}），文件清单完整性无法证明，"
+                    "按取数失败处理")
+                failed += 1
+                continue
+            if len(files) != total:
+                FETCH_FAILURES.append(
+                    f"{repo}#{num} files 清单 {len(files)} 条与 PR 详情 "
+                    f"changed_files={total} 不一致（文件接口上限 3000，"
+                    "清单可能截断），完整性无法证明，按取数失败处理，"
+                    "不做纯文档豁免")
                 failed += 1
                 continue
             filenames = []
