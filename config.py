@@ -11,6 +11,9 @@ GATES_CONFIG（config.json 路径，默认仓库根 config.json）。
 用法：
     cfg = load()                                   # 无参兼容，但缺文件报错
     cfg = load(required=["blackboard_repo", "roster.total"])  # 点号查嵌套键
+    cfg = load_optional()                          # 可选键门用：缺文件返回 {}
+                                                   # 文件在但损坏仍 fail-closed，
+                                                   # 调用方 cfg.get(键, 默认值)
 """
 import json
 import os
@@ -72,3 +75,12 @@ def resolve(path):
     if os.path.isabs(path):
         return path
     return os.path.join(ROOT, path)
+
+
+def load_optional():
+    """可选配置：文件不存在返回 {}（调用方用 cfg.get 带默认值）；
+    文件存在但读不了/JSON 损坏/不是对象仍 fail-closed 报错，
+    不静默按默认放行——配置写坏了要让人知道。"""
+    if not os.path.isfile(config_path()):
+        return {}
+    return load()
