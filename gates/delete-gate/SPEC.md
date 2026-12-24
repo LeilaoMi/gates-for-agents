@@ -27,4 +27,4 @@ python3 gates/delete-gate/gate.py check <路径>    # 有证明放行
 
 ## 配置键
 
-`GATES_HOME`（默认 `~/.gates-for-agents`），备份落在 `$GATES_HOME/delete-backups/`。
+`GATES_HOME`（默认 `~/.gates-for-agents`），备份落在 `$GATES_HOME/delete-backups/`；`config.json` 可选键 `delete_backup_max_age_days`（默认 30，备份证明最大年龄；缺配置文件用默认值，文件损坏 fail-closed）。
