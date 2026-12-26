@@ -69,7 +69,7 @@ exit=1
 
 - **必填配置 10 道**（缺文件、坏 JSON、缺必填键一律 fail-closed 报错，不静默按空名单放行）：brief-desensitize、cron-lateness、gate-escape-audit、gh-gate、prod-gate、roster-count、memory-freshness、rule-ledger、stale-memory、swarm-dispatch。
 - **可选配置 3 道**（缺配置文件用代码默认值，文件在但损坏仍 fail-closed）：copy-state（`timezone`、`copy_state_max_current_age_days`、`copy_state_files`）、delete-gate（`delete_backup_max_age_days`）、retry-gate（`retry_window_seconds`、`retry_limit`、`retry_changed_limit`）。rule-ledger 另有可选键 `timezone`、`rule_ledger_baseline`。
-- **不读配置 7 道**：claim、guide-gates、handoff-return、message-escape、quota-ledger、silence-log、time-gate、wait-all（只用环境变量与参数）。
+- **不读配置 8 道**：claim、guide-gates、handoff-return、message-escape、quota-ledger、silence-log、time-gate、wait-all（只用环境变量与参数）。
 
 每道门实际读什么以其 SPEC 的「配置键」段为准，改值前先读那一段。
 
