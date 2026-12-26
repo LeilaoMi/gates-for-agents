@@ -65,11 +65,11 @@ exit=1
 | `GH_GATE_BYPASS_REASON` | 未设 | gh-gate 绕过理由；带理由才放行并写审计日志，无理由不绕 |
 | `GATE_RULE_LEDGER` | `rule-ledger.md`（当前目录） | rule-ledger-gate 的默认台账路径 |
 
-注意：个性化值统一从 `config.json` 读。20 道门里 13 道读配置、7 道不读（机械统计口径：`gate.py` 里有配置加载调用）：
+注意：个性化值统一从 `config.json` 读。21 道门里 13 道读配置、8 道不读（机械统计口径：`gate.py` 里有配置加载调用）：
 
 - **必填配置 10 道**（缺文件、坏 JSON、缺必填键一律 fail-closed 报错，不静默按空名单放行）：brief-desensitize、cron-lateness、gate-escape-audit、gh-gate、prod-gate、roster-count、memory-freshness、rule-ledger、stale-memory、swarm-dispatch。
 - **可选配置 3 道**（缺配置文件用代码默认值，文件在但损坏仍 fail-closed）：copy-state（`timezone`、`copy_state_max_current_age_days`、`copy_state_files`）、delete-gate（`delete_backup_max_age_days`）、retry-gate（`retry_window_seconds`、`retry_limit`、`retry_changed_limit`）。rule-ledger 另有可选键 `timezone`、`rule_ledger_baseline`。
-- **不读配置 7 道**：claim、guide-gates、message-escape、quota-ledger、silence-log、time-gate、wait-all（只用环境变量与参数）。
+- **不读配置 7 道**：claim、guide-gates、handoff-return、message-escape、quota-ledger、silence-log、time-gate、wait-all（只用环境变量与参数）。
 
 每道门实际读什么以其 SPEC 的「配置键」段为准，改值前先读那一段。
 
@@ -108,6 +108,7 @@ exit=1
 |---|---|
 | [swarm-dispatch-gate](gates/swarm-dispatch-gate/SPEC.md) | 派活前查简报字段齐全，且原话贴回方式与成员自贴能力对得上。 |
 | [wait-all-gate](gates/wait-all-gate/SPEC.md) | 多 agent 审查先登记全集名单，结论没齐不许汇总裁决。 |
+| [handoff-return-gate](gates/handoff-return-gate/SPEC.md) | 交回结论带三段、范围逐项编号对账、置信度绑证据，缺段漏项不计入等齐。 |
 | [roster-count-gate](gates/roster-count-gate/SPEC.md) | 常驻文件里的成员数、记忆字节数、待办总数与现行名册对账。 |
 | [gate-escape-audit](gates/gate-escape-audit/SPEC.md) | 夜跑机械扫近期合并与关单，数绕过门禁的逃逸，不看自报。 |
 
