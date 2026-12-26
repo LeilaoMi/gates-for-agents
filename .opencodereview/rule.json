@@ -1,0 +1,1 @@
+{"include":["**/*.md","**/test_*.py"],"rules":[{"path":"**/*.md","rule":"Review spec consistency, stale counts, false claims."},{"path":"**/test_*.py","rule":"Review tests for false green: assertions that cannot fail, missing adversarial cases."}]}
