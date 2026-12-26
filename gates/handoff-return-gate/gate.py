@@ -10,7 +10,7 @@
 本版只判结构，不做同义词穷举：谓词表只含最常见未做/完成词，
 生僻说法靠独立审查补，不靠逐词补表。
 
-用法：gate.py <结论文件|-> [--scope S1,S2,...]
+用法：gate.py <结论文件|-> --scope S1,S2,...（必填，无范围无法对账）
 退出码：0 通过；1 结构缺陷；2 用法/读取错误。"""
 import re
 import sys
@@ -112,9 +112,18 @@ def check(text, scope):
     for item, rows in undone.items():
         if re.search(r"已完成全部|全部完成|已全部", rows[0]):
             defects.append(f"{item} 在没做段却写完成谓词")
-    conf = "\n".join(secs["置信度"])
-    conf = re.sub(r"(无|没有|未|没)(任何|什么)?(实测|读码|推测|未验证|证据)([/、或和及](实测|读码|推测|未验证|证据))*", "", conf)
-    if not any((re.search(r"(?<![A-Za-z])diff(?![A-Za-z])", conf) if e == "diff" else e in conf) for e in EVIDENCE):
+    conf_lines = []
+    for line in secs["置信度"]:
+        line = re.sub(r"(无|没有|未|没)(任何|什么)?(实测|读码|推测|未验证|证据)([/、或和及](实测|读码|推测|未验证|证据))*", "", line)
+        conf_lines.append(line)
+    def has_evidence(s):
+        return any((re.search(r"(?<![A-Za-z])diff(?![A-Za-z])", s) if e == "diff" else e in s) for e in EVIDENCE)
+    if scope:
+        for item in scope:
+            rows = [l for l in conf_lines if re.search(r"(?<![A-Za-z0-9])" + item + r"(?![A-Za-z0-9])", l)]
+            if not rows or not any(has_evidence(l) for l in rows):
+                defects.append(f"{item} 置信度未逐项绑证据类型（实测/读码/推测/未验证）")
+    elif not has_evidence("\n".join(conf_lines)):
         defects.append("置信度未绑证据类型（实测/读码/推测/未验证）")
     return defects
 
@@ -133,7 +142,7 @@ def main(argv):
             print(__doc__, file=sys.stderr); return 2
         else:
             args.append(argv[i]); i += 1
-    if len(args) != 1 or any(not re.fullmatch(r"S\d{1,6}", s) for s in scope):
+    if len(args) != 1 or not scope or any(not re.fullmatch(r"S\d{1,6}", s) for s in scope):
         print(__doc__, file=sys.stderr)
         return 2
     try:
