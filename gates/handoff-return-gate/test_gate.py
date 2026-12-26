@@ -44,6 +44,20 @@ class T(unittest.TestCase):
     def test_extra_item(self):
         r = run(GOOD.replace("- S2 跑了测试", "- S2 跑了测试\n- S9 藏的活"))
         self.assertEqual(r.returncode, 1); self.assertIn("未登记", r.stdout)
+    def test_same_section_duplicate(self):
+        r = run(GOOD.replace("- S2 跑了测试", "- S2 跑了测试\n- S2 又交代一次"))
+        self.assertEqual(r.returncode, 1); self.assertIn("同段重复", r.stdout)
+    def test_confidence_per_item(self):
+        r = run(GOOD.replace("S1 实测，S2 实测，S3 未验证。", "S1 实测。"))
+        self.assertEqual(r.returncode, 1); self.assertIn("逐项绑", r.stdout)
+    def test_no_scope_exit2(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
+            f.write(GOOD); path = f.name
+        try:
+            r = subprocess.run([sys.executable, GATE, path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2)
+        finally:
+            os.unlink(path)
     def test_missing_file_exit2(self):
         r = subprocess.run([sys.executable, GATE, "/nonexistent/x.md"],
                            capture_output=True, text=True)
