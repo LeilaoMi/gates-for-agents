@@ -46,7 +46,7 @@ def make_root(d, readme=README, gates=("alpha-gate", "beta-gate", "gamma-gate"))
 
 
 def run(root):
-    return subprocess.run([sys.executable, CHECKER, root],
+    return subprocess.run([sys.executable, CHECKER, root], cwd=root if os.path.isdir(root) else None,
                           capture_output=True, text=True, timeout=10)
 
 
@@ -101,6 +101,21 @@ class T(unittest.TestCase):
             os.makedirs(os.path.join(root, "gates", "phantom-gate"))
             r = run(root)
             self.assertEqual(r.returncode, 1, r.stdout)
+
+
+    def test_conflict_list_layer_and_phantom_synced(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = run(make_root(d, readme=README + "\n- **必填配置 19 道**：cron-lateness。\n"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+        with tempfile.TemporaryDirectory() as d:
+            r = run(make_root(d, readme=README + "\n### 通用核心（21 道）\n\n| x |\n"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+        with tempfile.TemporaryDirectory() as d:
+            root = make_root(d, gates=("alpha-gate", "beta-gate", "gamma-gate", "phantom-gate"))
+            os.remove(os.path.join(root, "gates", "phantom-gate", "gate.py"))
+            r = run(root)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("缺 gate.py", r.stdout)
 
 
 if __name__ == "__main__":
