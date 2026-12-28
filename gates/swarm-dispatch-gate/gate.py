@@ -163,7 +163,7 @@ def _registry_capability(reg):
 _LINEAGE_FIELDS = ("provider", "model", "quota_pool")
 _UNKNOWN_WORDS = frozenset({
     "", "unknown", "未知", "未核实", "未核", "待核", "不明", "无",
-    "na", "none", "null", "tbd", "unspecified", "unverified", "待核查",
+    "na", "none", "null", "tbd", "unspecified", "unverified", "待核查", "暂无", "待定", "未验证",
 })
 
 
@@ -171,7 +171,7 @@ def _norm_lineage(value):
     text = unicodedata.normalize("NFKC", value).casefold()
     text = "".join(ch for ch in text
                    if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
-    return re.sub(r"[\s\-_/\\|·・—–―:：;；,，.。()（）\[\]【】]+", "", text)
+    return re.sub(r"[\s\-_/\\|+·・—–―:：;；,，.。()（）\[\]【】]+", "", text)
 
 
 def _lineage_known(value):
@@ -326,7 +326,7 @@ def main(argv=None):
         segs = [s for s in quota_segments if name_re.search(s)]
         if not segs:
             problems.append(f"额度快照缺 {name} 的状态，逐名成员都要写")
-        elif any(re.search(r"不可用|非可用|(?<!未)耗尽|用完|用尽|没额度", s) for s in segs):
+        elif any(re.search(r"不可用|非可用|(?<!未)耗尽|用完|用尽|没额度|exhausted|unavailable", s) for s in segs):
             problems.append(f"{name} 额度快照写耗尽/不可用，不派已耗尽通道")
         elif not any(re.search(r"(?<![不未非没暂])可用|未知", s) for s in segs):
             problems.append(f"额度快照 {name} 段缺状态词（可用/未知），状态须绑本人段")
