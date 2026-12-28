@@ -341,6 +341,7 @@ class TMemberStatus(unittest.TestCase):
             r = t.run_gate(d, brief("自贴原话"), "agent-b",
                            registry_obj=self.reg(), extra=("--allow-nonformal",))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("放行非正式 ['agent-b']", r.stdout)
             r = t.run_gate(d, brief("代贴原话"), "backup-cli-1",
                            registry_obj=self.reg())
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -361,6 +362,24 @@ class TMemberStatus(unittest.TestCase):
             reg["backup_compute"][0]["status"] = "formal"
             r = t.run_gate(d, brief("自贴原话"), "agent-a", registry_obj=reg)
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
+    def test_dispatcher_status_and_placeholder_brief(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = T()
+            reg = self.reg()
+            reg["dispatcher"] = {"name": "boss", "status": "whatever", "lineage": UNK}
+            r = t.run_gate(d, brief("自贴原话"), "agent-a", registry_obj=reg)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            bad = brief("自贴原话").replace("- 目标：示例值", "- 目标：待填")
+            r = t.run_gate(d, bad, "agent-a", registry_obj=self.reg())
+            self.assertEqual(r.returncode, 1, r.stdout)
+            bad = brief("自贴原话").replace("- 基线 head：main abc1234", "- 基线 head：main")
+            r = t.run_gate(d, bad, "agent-a", registry_obj=self.reg())
+            self.assertEqual(r.returncode, 1, r.stdout)
+            bad = brief("自贴原话").replace("- 状态表：示例值", "- 状态表：TBD")
+            r = t.run_gate(d, bad, "agent-a", registry_obj=self.reg())
+            self.assertEqual(r.returncode, 1, r.stdout)
 
 
 if __name__ == "__main__":
