@@ -88,10 +88,16 @@ def _quota_problems(quota):
     return problems
 
 
-PLACEHOLDER_VALUES = {"待填", "TBD", "tbd", "未知", "-", "无", "待定", "待补充"}
-STRICT_FIELDS = ["标签", "任务 ID", "分级", "名单", "基线 head", "目标",
-                 "范围与不做", "完成标准", "深度必查", "首轮锁定",
-                 "证据格式", "阅读游标", "价值验证日期", "脱敏确认"]
+
+PLACEHOLDER_VALUES = {"待填", "TBD", "未知", "-", "无", "待定", "待补充",
+                      "暂无", "待确认", "未定", "TODO", "N/A", "—"}
+STRICT_FIELDS = [f for f in REQUIRED if f not in ("额度快照", "结论贴回路径")]
+
+
+def _norm_placeholder(value):
+    v = value.replace("\u200b", "").replace("\ufeff", "").strip()
+    v = v.translate(str.maketrans("＜＞ＴＢＤＯＡ／", "<>TBD OA/".replace(" ", "")))
+    return v.strip("。．.，,；;：:、 ")
 
 
 def _placeholder_problems(text):
@@ -100,16 +106,19 @@ def _placeholder_problems(text):
         value = _field_value(text, field)
         if not value:
             continue
-        first = value.splitlines()[0].strip()
-        if first in PLACEHOLDER_VALUES or re.fullmatch(r"<[^>]+>", first) \
-                or "<" in first and ">" in first and "://" not in first:
+        first = _norm_placeholder(value.splitlines()[0])
+        first = re.sub(r"^[-*]\s*" + re.escape(field) + r"[:：]\s*", "", first)
+        head_word = re.split(r"[（(\s]", first)[0]
+        if first.upper() in PLACEHOLDER_VALUES \
+                or (head_word.upper() in PLACEHOLDER_VALUES and len(first) <= 12) \
+                or re.fullmatch(r"<[^>]+>", first) \
+                or re.search(r"<[^>]*(填|成员名|YYYY|SHA|日期|结果)[^>]*>", first):
             problems.append(f"{field} 是占位值 {first!r}，须填实值")
     head = _field_value(text, "基线 head")
     if head and not re.search(r"\b[0-9a-f]{7,40}\b", head) \
             and "非代码" not in head and "无基线" not in head:
         problems.append("基线 head 须含 7-40 位 SHA 或明写非代码/无基线")
     return problems
-
 
 def check(text: str) -> list[str]:
     missing = _placeholder_problems(text)
