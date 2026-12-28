@@ -302,5 +302,25 @@ class TLineage(unittest.TestCase):
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
+class TQuotaSnapshot(unittest.TestCase):
+    def run_gate(self, d, brief_text, members):
+        return T().run_gate(d, brief_text, members)
+
+    def test_quota_required_exhausted_and_continuation(self):
+        with tempfile.TemporaryDirectory() as d:
+            good = brief("自贴原话")
+            no_quota = "\n".join(
+                l for l in good.splitlines()
+                if not l.startswith("- 额度快照")) + "\n"
+            r = self.run_gate(d, no_quota, "agent-a")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            exhausted = good.replace("agent-a 可用", "agent-a 耗尽")
+            r = self.run_gate(d, exhausted, "agent-a")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            missing_member = good.replace("agent-c 可用，", "")
+            r = self.run_gate(d, missing_member, "agent-c")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
