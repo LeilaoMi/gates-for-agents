@@ -4,11 +4,13 @@ import importlib.util
 import json
 import unittest
 
+import os
+_HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location(
-    "registry_check", "tools/registry-check.py")
+    "registry_check", os.path.join(_HERE, "registry-check.py"))
 rc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rc)
-BASE = json.load(open("tools/registry.example.json"))
+BASE = json.load(open(os.path.join(_HERE, "registry.example.json")))
 
 
 def mutated(fn):
