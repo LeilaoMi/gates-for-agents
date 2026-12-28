@@ -385,7 +385,9 @@ class TMemberStatus(unittest.TestCase):
     def test_placeholder_corpus(self):
         variants = ["待填", "待填写", "（待填）", "[待填]", "【待填】", '"待填"',
                     "「待填」", "TBD", "ｔｂｄ", "T\u2060BD", "T\ufe0fBD",
-                    "未知/待补", "NA", "–", "（TBD）", "待填：说明"]
+                    "未知/待补", "NA", "–", "（TBD）", "待填：说明", "见（TBD）", "待補",
+                    "T&#x200b;BD", "T%42D", "ТBD", "待-填", "T/B/D", "稍后补充",
+                    "见附件", "${target}", "TBC", "**TBD**"]
         with tempfile.TemporaryDirectory() as d:
             t = T()
             for v in variants:
