@@ -5,6 +5,7 @@ counts.members 只计 status=formal；bench/observation 单列不计正式，
 backup_compute 只认 status=backup。status 缺失/非法直接红，不默认 formal。
 用法：registry-check.py [registry.json] [--write] [--roster roster.md]"""
 import json
+import os
 import sys
 from collections import Counter
 
@@ -80,7 +81,8 @@ def check(reg):
         fails.append(f"成员/备用算力重名 {dup}")
     repos = []
     for pr in reg["projects"]:
-        if not isinstance(pr, dict) or not isinstance(pr.get("repo"), str) or "/" not in pr["repo"]:
+        if not isinstance(pr, dict) or not isinstance(pr.get("repo"), str) \
+                or pr["repo"].count("/") != 1 or not all(pr["repo"].split("/")):
             fails.append(f"项目条目结构非法 {pr!r}")
             continue
         repos.append(pr["repo"])
@@ -99,10 +101,12 @@ def check(reg):
     counts = reg.get("counts", {})
     if not isinstance(counts, dict):
         return fails + ["counts 须为对象"]
-    if counts.get("projects") != len(reg["projects"]):
+    def _int_ok(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    if not _int_ok(counts.get("projects")) or counts["projects"] != len(reg["projects"]):
         fails.append("counts.projects 与实际不符")
     for tier in TIERS:
-        if counts.get(tier) != c[tier]:
+        if not _int_ok(counts.get(tier)) or counts[tier] != c[tier]:
             fails.append(f"counts.{tier} 与实际不符")
     if any(not p.get("watching") for p in reg["projects"]):
         fails.append("有项目仓未 Watching")
@@ -135,6 +139,7 @@ def check_roster(reg, roster_text):
                            "observation": ("观察位",),
                            "bench": ("备胎（不排班）",)}[m["circle"]]
     seen = {}
+    fails = []
     header_seen = False
     for line in roster_text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -143,10 +148,13 @@ def check_roster(reg, roster_text):
                 break
             header_seen = True
             continue
-        if header_seen and len(cells) >= 2 and cells[1] in (
-                "核心圈", "黑板圈", "观察位", "备胎（不排班）"):
-            seen[cells[0]] = cells[1]
-    fails = []
+        if header_seen and len(cells) >= 2 and cells[0] and set(cells[0]) - set("-: "):
+            if cells[1] not in ("核心圈", "黑板圈", "观察位", "备胎（不排班）"):
+                fails.append(f"名册行 {cells[0]} 圈层非法 {cells[1]!r}")
+            elif cells[0] in seen:
+                fails.append(f"名册重复行 {cells[0]}")
+            else:
+                seen[cells[0]] = cells[1]
     for name in seen:
         if name not in want:
             fails.append(f"名册多余行 {name}（注册表无此成员）")
@@ -161,6 +169,11 @@ def check_roster(reg, roster_text):
 def main():
     reg_path = next((a for a in sys.argv[1:] if not a.startswith("--")
                      and a.endswith(".json")), REG)
+    cwd = os.path.realpath(os.getcwd())
+    reg_path = os.path.realpath(reg_path)
+    if not reg_path.startswith(cwd + os.sep):
+        print("注册表检查 FAIL：注册表路径须在工作目录内")
+        return 1
     try:
         reg = json.load(open(reg_path, encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -169,8 +182,12 @@ def main():
     fails = check(reg)
     if "--roster" in sys.argv:
         try:
-            roster_text = open(sys.argv[sys.argv.index("--roster") + 1],
-                               encoding="utf-8").read()
+            roster_path = os.path.realpath(
+                sys.argv[sys.argv.index("--roster") + 1])
+            if not roster_path.startswith(cwd + os.sep):
+                print("注册表检查 FAIL：名册路径须在工作目录内")
+                return 1
+            roster_text = open(roster_path, encoding="utf-8").read()
         except (OSError, IndexError) as e:
             print(f"注册表检查 FAIL：名册读不了 {e}")
             return 1
@@ -181,7 +198,16 @@ def main():
         return 1
     gen = render(reg)
     if "--write" in sys.argv:
-        open(GEN, "w", encoding="utf-8").write(gen)
+        try:
+            tmp = GEN + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(gen)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, GEN)
+        except OSError as e:
+            print(f"注册表检查 FAIL：生成物写入失败 {e}")
+            return 1
         print("GENERATED.md 已重新生成")
     elif reg_path != REG:
         pass
