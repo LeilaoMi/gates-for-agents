@@ -11,6 +11,11 @@ registry_file。缺配置/检查器/注册表 fail-closed 报错（退出 2）�
 成员 name 须非空字符串、self_post 须为布尔（"false" 字符串不算），
 同名重复登记报错。简报/注册表为 FIFO/目录/非 UTF-8 退出 2 不挂死。
 空名单（--members "" 或 ",,,") 是参数错误退出 2，不静默放行。
+血统校验：--author 给出作者时，作者与审查者已知同
+provider/model/quota_pool 任一即拦（同源不计独立）；血统 unknown
+明示未证多样，不冒充异血统，也不误判同源；--require-diverse 时
+须至少一名已知异血统审查者；作者自审拦；lineage 结构畸形退出 2。
+作者可为 members/backup_compute/dispatcher 任一登记名。
 结论贴回路径按肯定语义判：「不走/不是/无需/不必/勿/严禁/不准/
 不应该/不要写/莫要/切莫/不通过自贴原话，走代贴原话」「自贴
 原话不作数」不算写明自贴原话，否定子串不许冒充肯定路径；
@@ -28,6 +33,8 @@ import json
 import os
 import re
 import sys
+import unicodedata
+import datetime
 
 
 def _load_gate_config(required=()):
@@ -153,11 +160,114 @@ def _registry_capability(reg):
     return capability
 
 
+_LINEAGE_FIELDS = ("provider", "model", "quota_pool")
+_UNKNOWN_WORDS = frozenset({
+    "", "unknown", "未知", "未核实", "未核", "待核", "不明", "无",
+    "na", "none", "null", "tbd", "unspecified", "unverified", "待核查", "暂无", "待定", "未验证",
+})
+
+
+def _norm_lineage(value):
+    text = unicodedata.normalize("NFKC", value).casefold()
+    text = "".join(ch for ch in text
+                   if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
+    return re.sub(r"[\s\-_/\\|+·・—–―:：;；,，.。()（）\[\]【】]+", "", text)
+
+
+def _lineage_known(value):
+    return _norm_lineage(value) not in _UNKNOWN_WORDS
+
+
+def _entry_lineage(entry, where):
+    if "lineage" not in entry:
+        raise ValueError(f"注册表 {where} 缺 lineage 登记，先登记血统再派活")
+    raw = entry["lineage"]
+    if not isinstance(raw, dict):
+        raise ValueError(f"注册表 {where} lineage 须为对象，实得 {raw!r}")
+    out = {}
+    for f in _LINEAGE_FIELDS:
+        if f not in raw:
+            raise ValueError(f"注册表 {where} lineage 缺 {f} 字段")
+        v = raw[f]
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError(
+                f"注册表 {where} lineage.{f} 须非空字符串，实得 {v!r}")
+        if _lineage_known(v) and not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9 .\-/_+]*", v.strip()):
+            raise ValueError(
+                f"注册表 {where} lineage.{f} 已知值须 ASCII 标识形态，"
+                f"实得 {v!r}，同形字/全角混写不登记")
+        out[f] = v
+    evidence = raw.get("evidence")
+    if not isinstance(evidence, str) or not evidence.strip():
+        raise ValueError(f"注册表 {where} lineage.evidence 须非空字符串")
+    if any(_lineage_known(out[f]) for f in _LINEAGE_FIELDS) \
+            and _norm_lineage(evidence) in _UNKNOWN_WORDS:
+        raise ValueError(
+            f"注册表 {where} lineage 有已知字段但 evidence 是占位词，"
+            "已知血统须带证据")
+    checked = raw.get("checked")
+    if not isinstance(checked, str) \
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", checked.strip()):
+        raise ValueError(
+            f"注册表 {where} lineage.checked 须 YYYY-MM-DD，实得 {checked!r}")
+    try:
+        checked_date = datetime.date.fromisoformat(checked.strip())
+    except ValueError:
+        raise ValueError(
+            f"注册表 {where} lineage.checked 日期不合法，实得 {checked!r}")
+    if checked_date > datetime.date.today():
+        raise ValueError(
+            f"注册表 {where} lineage.checked {checked} 晚于今天，证据日期不可信")
+    out["evidence"] = evidence
+    out["checked"] = checked.strip()
+    return out
+
+
+def _registry_lineage(reg):
+    lineage = {}
+    for key in ("members", "backup_compute"):
+        for entry in reg.get(key, []):
+            lineage[entry["name"]] = _entry_lineage(
+                entry, f"{key} {entry['name']}")
+    disp = reg.get("dispatcher")
+    if disp is not None:
+        if not isinstance(disp, dict) \
+                or not isinstance(disp.get("name"), str) \
+                or not disp["name"].strip():
+            raise ValueError(f"注册表 dispatcher 须为带 name 的对象，实得 {disp!r}")
+        if disp["name"] in lineage:
+            raise ValueError(f"注册表 dispatcher {disp['name']} 与成员重名")
+        lineage[disp["name"]] = _entry_lineage(disp, "dispatcher")
+    return lineage
+
+
+def lineage_relation(author_lin, reviewer_lin):
+    shared = [f for f in _LINEAGE_FIELDS
+              if _lineage_known(author_lin[f])
+              and _lineage_known(reviewer_lin[f])
+              and _norm_lineage(author_lin[f])
+              == _norm_lineage(reviewer_lin[f])]
+    diverse = not shared and any(
+        _lineage_known(author_lin[f]) and _lineage_known(reviewer_lin[f])
+        and _norm_lineage(author_lin[f]) != _norm_lineage(reviewer_lin[f])
+        for f in _LINEAGE_FIELDS)
+    return shared, diverse
+
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("brief")
     ap.add_argument("--members", required=True, help="逗号分隔本轮名单")
+    ap.add_argument("--author", help="作者登记名，给出则查审查者血统多样性")
+    ap.add_argument("--require-diverse", action="store_true",
+                    help="须至少一名已知异血统审查者（须配合 --author）")
     args = ap.parse_args(argv)
+    if args.require_diverse and not args.author:
+        print("swarm-dispatch-gate: --require-diverse 须配合 --author",
+              file=sys.stderr)
+        return 2
     members = [n.strip() for n in args.members.split(",") if n.strip()]
     if not members:
         print("swarm-dispatch-gate: --members 名单为空，参数错误不派活",
@@ -193,8 +303,9 @@ def main(argv=None):
         return 2
     try:
         with open(registry, encoding="utf-8") as f:
-            reg = json.load(f)
+            reg = json.load(f)  # preflight-ok: PF06 类型由 _registry_capability/_registry_lineage 严格校验，畸形 exit 2
         capability = _registry_capability(reg)
+        lineage = _registry_lineage(reg)
     except (OSError, ValueError) as e:
         print(f"swarm-dispatch-gate 拦截：注册表读不了或结构不合规 "
               f"{registry}（{e}），fail-closed 不派活", file=sys.stderr)
@@ -207,10 +318,51 @@ def main(argv=None):
             problems.append(f"{name} 能自贴，简报须肯定写明自贴原话（不许图方便走代贴/直回，否定句不算）")
         elif not capability[name] and not route_affirms(route, "代贴原话"):
             problems.append(f"{name} 不能自贴，简报须肯定写明调度者代贴原话逐字（否定句不算）")
+    quota_text = sbc._field_value(text, "额度快照") or ""
+    quota_segments = re.split(r"[；;\n，,]", quota_text)
+    for name in members:
+        name_re = re.compile(
+            r"(?<![A-Za-z0-9_-])" + re.escape(name) + r"(?![A-Za-z0-9_-])")
+        segs = [s for s in quota_segments if name_re.search(s)]
+        if not segs:
+            problems.append(f"额度快照缺 {name} 的状态，逐名成员都要写")
+        elif any(re.search(r"不可用|非可用|(?<!未)耗尽|用完|用尽|没额度|exhausted|unavailable", s) for s in segs):
+            problems.append(f"{name} 额度快照写耗尽/不可用，不派已耗尽通道")
+        elif not any(re.search(r"(?<![不未非没暂])可用|未知", s) for s in segs):
+            problems.append(f"额度快照 {name} 段缺状态词（可用/未知），状态须绑本人段")
+    warnings = []
+    if args.author:
+        if args.author not in lineage:
+            problems.append(f"作者 {args.author} 不在注册表，先登记血统再派活")
+        else:
+            if args.author in members:
+                problems.append(f"作者 {args.author} 在审查名单内，自审不计独立")
+            diverse_names = []
+            for name in members:
+                if name == args.author or name not in lineage:
+                    continue
+                shared, diverse = lineage_relation(
+                    lineage[args.author], lineage[name])
+                if shared:
+                    problems.append(
+                        f"{name} 与作者 {args.author} 已知同血统"
+                        f"（{'/'.join(shared)} 相同），不计独立审查，须补异血统审查者")
+                elif diverse:
+                    diverse_names.append(name)
+                else:
+                    warnings.append(f"{name} 血统未证多样（登记含 unknown）")
+            if args.require_diverse and not diverse_names:
+                problems.append(
+                    "本轮要求异血统审查，但名单内无已知异血统审查者"
+                    "（unknown 不算异血统）")
     if problems:
         print("派活门拦下：" + "；".join(problems))
+        if warnings:
+            print("血统提示：" + "；".join(warnings))
         return 1
     print(f"派活门 PASS：简报合规，名单 {args.members} 原话路径与注册表一致")
+    if warnings:
+        print("血统提示：" + "；".join(warnings) + "，不冒充异血统")
     return 0
 
 

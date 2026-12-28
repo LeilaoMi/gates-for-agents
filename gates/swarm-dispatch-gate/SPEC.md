@@ -28,3 +28,9 @@ SWARM_BRIEF_CHECK=tools/swarm-brief-check.py GATES_REGISTRY=registry.json \
 ## 配置键
 
 `SWARM_BRIEF_CHECK`（简报检查器路径，缺省用配置 `brief_check_file`，建议指向本仓 `tools/swarm-brief-check.py`）；`GATES_REGISTRY`（注册表路径，缺省用配置 `registry_file`，读 `members[].name/self_post` 与 `backup_compute[].name`，备用算力默认不能自贴）。
+
+## 血统多样性与额度快照（2026-12-28）
+
+- 注册表每条 lineage 五字段必填：provider/model/quota_pool/evidence/checked；unknown 明写，unknown 同义词一律按 unknown。
+- `--author` 给出时查审查者血统：已知同 provider/model/quota_pool 任一不计独立；unknown 明示未证多样；`--require-diverse` 须至少一名已知异血统。
+- 简报必填额度快照（逐名状态/重置/核查时刻/来源），耗尽或不可用拦派；快照只代表派活时点，跨日重核。

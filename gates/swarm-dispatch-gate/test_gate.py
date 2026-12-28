@@ -12,12 +12,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 FIELDS = ["标签", "任务 ID", "分级", "路由卡-契约变化", "路由卡-独立切片",
           "路由卡-共享状态冲突", "路由卡-爆炸半径", "名单", "基线 head",
-          "目标", "范围与不做", "完成标准", "深度必查", "状态表", "首轮锁定",
-          "证据格式", "阅读游标", "价值验证日期", "脱敏确认"]
+          "目标", "范围与不做", "完成标准", "深度必查", "状态表", "额度快照",
+          "首轮锁定", "证据格式", "阅读游标", "价值验证日期", "脱敏确认"]
+
+UNK = {"provider": "unknown", "model": "unknown", "quota_pool": "unknown", "evidence": "未核实", "checked": "2026-12-28"}
 
 
 def brief(route):
-    lines = [f"- {f}：示例值" for f in FIELDS]
+    values = {"额度快照": "agent-a 可用，agent-b 可用，agent-c 可用，backup-cli-1 可用，重置 2026-12-29 08:00 北京时间，"
+                          "核查 2026-12-28 08:05 北京时间，来源 额度页"}
+    lines = [f"- {f}：{values.get(f, '示例值')}" for f in FIELDS]
     lines.append(f"- 结论贴回路径：{route}，先贴原话、调度者判断在后")
     lines += ["", "## 严重度定义", "- 阻塞：示例", "", "## 固定检查",
               "- 假绿：示例"]
@@ -26,15 +30,15 @@ def brief(route):
 
 class T(unittest.TestCase):
     def run_gate(self, d, brief_text, members, registry_obj=None,
-                 brief_path=None, registry_path=None):
+                 brief_path=None, registry_path=None, extra=()):
         registry = registry_path or os.path.join(d, "registry.json")
         if registry_path is None:
             with open(registry, "w", encoding="utf-8") as f:
                 json.dump(registry_obj if registry_obj is not None else {
                     "members": [
-                        {"name": "agent-a", "self_post": True},
-                        {"name": "agent-c", "self_post": False}],
-                    "backup_compute": [{"name": "backup-cli-1"}]}, f)
+                        {"name": "agent-a", "self_post": True, "lineage": UNK},
+                        {"name": "agent-c", "self_post": False, "lineage": UNK}],
+                    "backup_compute": [{"name": "backup-cli-1", "lineage": UNK}]}, f)
         checker = os.path.join(ROOT, "tools", "swarm-brief-check.py")
         config = os.path.join(d, "config.json")
         with open(config, "w", encoding="utf-8") as f:
@@ -48,7 +52,7 @@ class T(unittest.TestCase):
                    GATES_REGISTRY=registry, SWARM_BRIEF_CHECK=checker)
         return subprocess.run(
             [sys.executable, os.path.join(HERE, "gate.py"), brief_file,
-             "--members", members],
+             "--members", members, *extra],
             capture_output=True, text=True, env=env, timeout=10)
 
     def test_dispatch_cases(self):
@@ -251,6 +255,71 @@ class DefaultConfigPath(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertNotIn("检查器不存在", r.stderr)
         self.assertNotIn("注册表读不了", r.stderr)
+
+
+class TLineage(unittest.TestCase):
+    def test_lineage_cases(self):
+        lin = lambda p, m, q: {"provider": p, "model": m, "quota_pool": q, "evidence": "test" if p != "unknown" else "未核实", "checked": "2026-12-28"}
+        reg = {"dispatcher": {"name": "boss",
+                              "lineage": lin("Meta", "Muse Spark", "pool-a")},
+               "members": [
+                   {"name": "agent-a", "self_post": True,
+                    "lineage": lin("OpenAI", "GPT-6 Luna", "pool-b")},
+                   {"name": "agent-b", "self_post": True,
+                    "lineage": lin(" openai ", "gpt 6 luna", "pool-c")},
+                   {"name": "agent-c", "self_post": False,
+                    "lineage": lin("unknown", "unknown", "unknown")}],
+               "backup_compute": [{"name": "backup-cli-1", "lineage": UNK}]}
+        with tempfile.TemporaryDirectory() as d:
+            t = T()
+            # 同血统变形同判拦截
+            r = t.run_gate(d, brief("自贴原话"), "agent-b",
+                           registry_obj=reg, extra=("--author", "agent-a"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("同血统", r.stdout)
+            # unknown 明示未证多样，require-diverse 拦
+            r = t.run_gate(d, brief("代贴原话"), "agent-c",
+                           registry_obj=reg, extra=("--author", "boss"))
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("未证多样", r.stdout)
+            r = t.run_gate(d, brief("代贴原话"), "agent-c",
+                           registry_obj=reg,
+                           extra=("--author", "boss", "--require-diverse"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+            # 已知异血统过 require-diverse；自审拦
+            r = t.run_gate(d, brief("自贴原话"), "agent-a",
+                           registry_obj=reg,
+                           extra=("--author", "boss", "--require-diverse"))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = t.run_gate(d, brief("自贴原话"), "agent-a",
+                           registry_obj=reg, extra=("--author", "agent-a"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+            # lineage 畸形 exit 2
+            bad = json.loads(json.dumps(reg))
+            bad["members"][0]["lineage"] = {"provider": 123}
+            r = t.run_gate(d, brief("自贴原话"), "agent-a",
+                           registry_obj=bad, extra=("--author", "boss"))
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
+class TQuotaSnapshot(unittest.TestCase):
+    def run_gate(self, d, brief_text, members):
+        return T().run_gate(d, brief_text, members)
+
+    def test_quota_required_exhausted_and_continuation(self):
+        with tempfile.TemporaryDirectory() as d:
+            good = brief("自贴原话")
+            no_quota = "\n".join(
+                l for l in good.splitlines()
+                if not l.startswith("- 额度快照")) + "\n"
+            r = self.run_gate(d, no_quota, "agent-a")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            exhausted = good.replace("agent-a 可用", "agent-a 耗尽")
+            r = self.run_gate(d, exhausted, "agent-a")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            missing_member = good.replace("agent-c 可用，", "")
+            r = self.run_gate(d, missing_member, "agent-c")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
