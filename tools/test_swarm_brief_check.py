@@ -14,3 +14,5 @@ assert m._placeholder_problems(BASE.replace("- 目标：实值内容足够长", 
 scope = BASE + "\n## 范围与不做\nS1 只改 README，\n本轮之后，迁移生产数据库；\n"
 assert any("续行" in x for x in m.check(scope))
 print("corpus2 ok")
+assert any("占位" in x for x in m.check(BASE.replace("- 目标：实值内容足够长", "- 目标：见上")))
+print("corpus3 ok")
