@@ -96,7 +96,7 @@ STRICT_FIELDS = [f for f in REQUIRED if f not in ("额度快照", "结论贴回�
 
 def _norm_placeholder(value):
     import unicodedata
-    v = unicodedata.normalize("NFKC", value)
+    v = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", value))
     v = "".join(c for c in v
                 if unicodedata.category(c) not in ("Cf", "Mn", "Me")).strip()
     v = v.translate(str.maketrans("＜＞ＴＢＤＯＡ／Ｎ（）–", "<>TBDOA/N()\u2013"))
