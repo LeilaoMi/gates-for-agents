@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import datetime
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +21,7 @@ UNK = {"provider": "unknown", "model": "unknown", "quota_pool": "unknown", "evid
 
 def brief(route):
     values = {"额度快照": "agent-a 可用，agent-b 可用，agent-c 可用，backup-cli-1 可用，重置 2026-12-29 08:00 北京时间，"
-                          "核查 2026-12-28 08:05 北京时间，来源 额度页"}
+                          "核查 " + (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).strftime("%Y-%m-%d %H:%M") + " 北京时间，来源 额度页", "基线 head": "main abc1234"}
     lines = [f"- {f}：{values.get(f, '示例值')}" for f in FIELDS]
     lines.append(f"- 结论贴回路径：{route}，先贴原话、调度者判断在后")
     lines += ["", "## 严重度定义", "- 阻塞：示例", "", "## 固定检查",
