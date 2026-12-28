@@ -37,6 +37,8 @@ README = """# demo
 def make_root(d, readme=README, gates=("alpha-gate", "beta-gate", "gamma-gate")):
     for g in gates:
         os.makedirs(os.path.join(d, "gates", g), exist_ok=True)
+        for need in ("SPEC.md", "gate.py", "test_gate.py"):
+            open(os.path.join(d, "gates", g, need), "w").write("x\n")
     if readme is not None:
         with open(os.path.join(d, "README.md"), "w", encoding="utf-8") as f:
             f.write(readme)
@@ -79,12 +81,26 @@ class T(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stdout)
         with tempfile.TemporaryDirectory() as d:
             r = run(make_root(d, readme=None))
-            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertEqual(r.returncode, 2, r.stdout)
         with tempfile.TemporaryDirectory() as d:
             r = run(make_root(d, gates=()))
             self.assertEqual(r.returncode, 1, r.stdout)
         r = run("/nonexistent-root-xyz")
         self.assertEqual(r.returncode, 2)
+
+
+    def test_conflicting_and_codeblock_and_empty_gate(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = run(make_root(d, readme=README + "\nset of 99 mechanical guard gates\n"))
+            self.assertEqual(r.returncode, 1, r.stdout)
+        with tempfile.TemporaryDirectory() as d:
+            r = run(make_root(d, readme="```\nset of 99 mechanical guard gates\n```\n" + README))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            root = make_root(d)
+            os.makedirs(os.path.join(root, "gates", "phantom-gate"))
+            r = run(root)
+            self.assertEqual(r.returncode, 1, r.stdout)
 
 
 if __name__ == "__main__":
