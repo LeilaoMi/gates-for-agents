@@ -36,9 +36,9 @@ class T(unittest.TestCase):
             with open(registry, "w", encoding="utf-8") as f:
                 json.dump(registry_obj if registry_obj is not None else {
                     "members": [
-                        {"name": "agent-a", "self_post": True, "lineage": UNK},
-                        {"name": "agent-c", "self_post": False, "lineage": UNK}],
-                    "backup_compute": [{"name": "backup-cli-1", "lineage": UNK}]}, f)
+                        {"name": "agent-a", "self_post": True, "status": "formal", "lineage": UNK},
+                        {"name": "agent-c", "self_post": False, "status": "formal", "lineage": UNK}],
+                    "backup_compute": [{"name": "backup-cli-1", "status": "backup", "lineage": UNK}]}, f)
         checker = os.path.join(ROOT, "tools", "swarm-brief-check.py")
         config = os.path.join(d, "config.json")
         with open(config, "w", encoding="utf-8") as f:
@@ -263,13 +263,13 @@ class TLineage(unittest.TestCase):
         reg = {"dispatcher": {"name": "boss",
                               "lineage": lin("Meta", "Muse Spark", "pool-a")},
                "members": [
-                   {"name": "agent-a", "self_post": True,
+                   {"name": "agent-a", "self_post": True, "status": "formal",
                     "lineage": lin("OpenAI", "GPT-6 Luna", "pool-b")},
-                   {"name": "agent-b", "self_post": True,
+                   {"name": "agent-b", "self_post": True, "status": "formal",
                     "lineage": lin(" openai ", "gpt 6 luna", "pool-c")},
-                   {"name": "agent-c", "self_post": False,
+                   {"name": "agent-c", "self_post": False, "status": "formal",
                     "lineage": lin("unknown", "unknown", "unknown")}],
-               "backup_compute": [{"name": "backup-cli-1", "lineage": UNK}]}
+               "backup_compute": [{"name": "backup-cli-1", "status": "backup", "lineage": UNK}]}
         with tempfile.TemporaryDirectory() as d:
             t = T()
             # 同血统变形同判拦截
@@ -320,6 +320,46 @@ class TQuotaSnapshot(unittest.TestCase):
             missing_member = good.replace("agent-c 可用，", "")
             r = self.run_gate(d, missing_member, "agent-c")
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+
+class TMemberStatus(unittest.TestCase):
+    def reg(self):
+        return {"members": [
+                    {"name": "agent-a", "self_post": True, "status": "formal", "lineage": UNK},
+                    {"name": "agent-b", "self_post": True, "status": "bench", "lineage": UNK},
+                    {"name": "agent-c", "self_post": True, "status": "observation", "lineage": UNK}],
+                "backup_compute": [{"name": "backup-cli-1", "status": "backup", "lineage": UNK}]}
+
+    def test_bench_observation_blocked_allow_explicit(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = T()
+            for name in ("agent-b", "agent-c", "agent-a,agent-b"):
+                r = t.run_gate(d, brief("自贴原话"), name, registry_obj=self.reg())
+                self.assertEqual(r.returncode, 1, (name, r.stdout))
+                self.assertIn("默认不派", r.stdout)
+            r = t.run_gate(d, brief("自贴原话"), "agent-b",
+                           registry_obj=self.reg(), extra=("--allow-nonformal",))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = t.run_gate(d, brief("代贴原话"), "backup-cli-1",
+                           registry_obj=self.reg())
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_malformed_status_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = T()
+            for bad in (None, "", "Formal", " formal", "retired", 1, True):
+                reg = self.reg()
+                if bad is None:
+                    del reg["members"][0]["status"]
+                else:
+                    reg["members"][0]["status"] = bad
+                r = t.run_gate(d, brief("自贴原话"), "agent-a", registry_obj=reg)
+                self.assertEqual(r.returncode, 2, (bad, r.stdout + r.stderr))
+                self.assertNotIn("PASS", r.stdout)
+            reg = self.reg()
+            reg["backup_compute"][0]["status"] = "formal"
+            r = t.run_gate(d, brief("自贴原话"), "agent-a", registry_obj=reg)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
