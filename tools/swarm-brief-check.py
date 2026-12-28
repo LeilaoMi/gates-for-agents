@@ -12,6 +12,7 @@
 用法：python3 tools/swarm-brief-check.py <简报文件>
 退出码：0 合格 / 1 不合格 / 2 用法错误。
 """
+import datetime
 import re
 import os
 import sys
@@ -20,17 +21,71 @@ REQUIRED = [
     "标签", "任务 ID", "分级",
     "路由卡-契约变化", "路由卡-独立切片", "路由卡-共享状态冲突", "路由卡-爆炸半径",
     "名单", "基线 head", "目标", "范围与不做", "完成标准", "深度必查",
-    "状态表", "首轮锁定", "证据格式", "阅读游标", "价值验证日期", "脱敏确认", "结论贴回路径",
+    "状态表", "额度快照", "首轮锁定", "证据格式", "阅读游标", "价值验证日期", "脱敏确认", "结论贴回路径",
 ]
 HEADINGS = ["严重度定义", "固定检查"]
 
 
 def _field_value(text, field):
-    m = re.search(
-        rf"^[ \t]*(?:[-*][ \t]*)?{re.escape(field)}[：:][ \t]*(\S.*)?$",
-        text, re.M,
-    )
-    return (m.group(1) or "").strip() if m else None
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(rf"^[ \t]*(?:[-*][ \t]*)?{re.escape(field)}[：:][ \t]*(.*)$", line)
+        if not m:
+            continue
+        parts = [m.group(1).strip()]
+        for nxt in lines[i + 1:]:
+            if re.match(r"^[ \t]*(?:[-*][ \t]*)?(?:"
+                        + "|".join(re.escape(f) for f in REQUIRED)
+                        + r")[：:]", nxt) \
+                    or re.match(r"^\s*#{1,6}\s", nxt):
+                break
+            if nxt.strip():
+                parts.append(nxt.strip().lstrip("-* ").strip())
+        return "\n".join(p for p in parts if p) or None
+    return None
+
+
+def _quota_problems(quota):
+    problems = []
+    for label in ("重置", "核查", "来源"):
+        if label not in quota:
+            problems.append(
+                "额度快照须写明%s（状态/重置/核查时刻/来源，未知明写未知）" % label)
+    ms = re.findall(r"核查[：:\s]*(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})", quota)
+    m = ms[0] if ms else None
+    if "核查" in quota and not m and not re.search(r"核查[：:\s]*(未核查|未知)", quota):
+        problems.append("额度快照核查须写时刻（YYYY-MM-DD HH:MM 北京时间）或明写未核查")
+    if m:
+        try:
+            checked = datetime.datetime.strptime(
+                "%s %s:%s" % m, "%Y-%m-%d %H:%M")
+        except ValueError:
+            problems.append("额度快照核查时刻不合法")
+        else:
+            now_bj = datetime.datetime.now(
+                datetime.timezone.utc).replace(tzinfo=None) \
+                + datetime.timedelta(hours=8)
+            if checked > now_bj + datetime.timedelta(minutes=1):
+                problems.append("额度快照核查时刻晚于当前时间，快照不可信")
+            for extra in ms[1:]:
+                try:
+                    extra_dt = datetime.datetime.strptime(
+                        "%s %s:%s" % extra, "%Y-%m-%d %H:%M")
+                except ValueError:
+                    problems.append("额度快照核查时刻不合法")
+                else:
+                    if extra_dt > now_bj + datetime.timedelta(minutes=1):
+                        problems.append("额度快照核查时刻晚于当前时间，快照不可信")
+    if "重置" in quota and not re.search(r"重置[：:\s]*([^\s；;，,]+)", quota):
+        problems.append("额度快照重置须写值（未知明写未知），不许只有标签")
+    src = re.search(r"来源[：:\s]*([^\s；;，,]+)", quota)
+    if "来源" in quota and not src:
+        problems.append("额度快照来源须写值（未知明写未知），不许只有标签")
+    status_text = re.sub(r"(来源|重置|核查)[：:\s]*[^\n；;，,]*", "", quota)
+    if not re.search(r"(?<![不未非没暂])(可用|耗尽)|未知", status_text):
+        problems.append(
+            "额度快照须写状态词（可用/耗尽/未知），否定词与来源段不算状态")
+    return problems
 
 
 def check(text: str) -> list[str]:
@@ -41,6 +96,9 @@ def check(text: str) -> list[str]:
     for heading in HEADINGS:
         if heading not in text:
             missing.append(heading)
+    quota = _field_value(text, "额度快照")
+    if quota:
+        missing.extend(_quota_problems(quota))
     route = _field_value(text, "结论贴回路径")
     if route:
         if "自贴原话" not in route and "代贴原话" not in route:
