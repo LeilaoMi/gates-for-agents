@@ -256,6 +256,9 @@ def _registry_lineage(reg):
                 or not isinstance(disp.get("name"), str) \
                 or not disp["name"].strip():
             raise ValueError(f"注册表 dispatcher 须为带 name 的对象，实得 {disp!r}")
+        if "status" in disp and disp["status"] != "dispatcher":
+            raise ValueError(
+                f"注册表 dispatcher status 须为 dispatcher 或不写，实得 {disp['status']!r}")
         if disp["name"] in lineage:
             raise ValueError(f"注册表 dispatcher {disp['name']} 与成员重名")
         lineage[disp["name"]] = _entry_lineage(disp, "dispatcher")
@@ -388,7 +391,11 @@ def main(argv=None):
         if warnings:
             print("血统提示：" + "；".join(warnings))
         return 1
-    print(f"派活门 PASS：简报合规，名单 {args.members} 原话路径与注册表一致")
+    released = [n for n in members
+                if statuses.get(n) in ("bench", "observation")] \
+        if args.allow_nonformal else []
+    print(f"派活门 PASS：简报合规，名单 {args.members} 原话路径与注册表一致"
+          + (f"；--allow-nonformal 放行非正式 {released}（留痕）" if released else ""))
     if warnings:
         print("血统提示：" + "；".join(warnings) + "，不冒充异血统")
     return 0
