@@ -135,6 +135,7 @@ def _placeholder_problems(text):
                        for seg in segments if seg) \
                 or re.match(r"^(待填|待补|TBD|TODO|TBC|pending)$", joined, re.I) \
                 or any(seg.upper() in ("TBD", "TBC") for seg in segments) \
+                or any(any(w in seg for w in ("之后", "延后", "稍后")) for seg in segments) \
                 or "${" in first or "{{" in first \
                 or bare.upper() in PLACEHOLDER_VALUES or bare in ("---", "--", "……", "。。。") \
                 or any(re.match(r"^(待填|待补|待定|延后|稍后|之后|见上|见下|TBD|TODO|NA|N/A|未知|无|-|—)",
