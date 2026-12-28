@@ -88,8 +88,31 @@ def _quota_problems(quota):
     return problems
 
 
+PLACEHOLDER_VALUES = {"待填", "TBD", "tbd", "未知", "-", "无", "待定", "待补充"}
+STRICT_FIELDS = ["标签", "任务 ID", "分级", "名单", "基线 head", "目标",
+                 "范围与不做", "完成标准", "深度必查", "首轮锁定",
+                 "证据格式", "阅读游标", "价值验证日期", "脱敏确认"]
+
+
+def _placeholder_problems(text):
+    problems = []
+    for field in STRICT_FIELDS:
+        value = _field_value(text, field)
+        if not value:
+            continue
+        first = value.splitlines()[0].strip()
+        if first in PLACEHOLDER_VALUES or re.fullmatch(r"<[^>]+>", first) \
+                or "<" in first and ">" in first and "://" not in first:
+            problems.append(f"{field} 是占位值 {first!r}，须填实值")
+    head = _field_value(text, "基线 head")
+    if head and not re.search(r"\b[0-9a-f]{7,40}\b", head) \
+            and "非代码" not in head and "无基线" not in head:
+        problems.append("基线 head 须含 7-40 位 SHA 或明写非代码/无基线")
+    return problems
+
+
 def check(text: str) -> list[str]:
-    missing = []
+    missing = _placeholder_problems(text)
     for field in REQUIRED:
         if not _field_value(text, field):
             missing.append(field)
