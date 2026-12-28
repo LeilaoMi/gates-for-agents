@@ -110,9 +110,13 @@ def _placeholder_problems(text):
         first = re.sub(r"^[-*]\s*" + re.escape(field) + r"[:：]\s*", "", first)
         head_word = re.split(r"[（(\s]", first)[0]
         lines = [_norm_placeholder(x) for x in value.splitlines()]
+        bare = first.strip("()[]【】{}<>《》")
+        segments = re.split(r"[/、\s]+", bare)
         if first.upper() in PLACEHOLDER_VALUES or first.upper() in ("NA", "\u2013") \
-                or re.match(r"^(待填|待补|占位|TBD|TODO)", first, re.I) \
-                or re.fullmatch(r"[(（](待填|待补)[)）]", first) \
+                or re.match(r"^(待填|待补|占位|TBD|TODO)", bare, re.I) \
+                or any(re.match(r"^(待填|待补|占位|TBD|TODO|未知|待定|待核实|未填|待完善)", seg)
+                       for seg in segments) \
+                or bare.upper() in PLACEHOLDER_VALUES or bare in ("---", "--", "……", "。。。") \
                 or any(re.fullmatch(r"(待填|待补|TBD|TODO|未知|无|-)", x, re.I)
                        for x in lines[1:]) \
                 or (head_word.upper() in PLACEHOLDER_VALUES and len(first) <= 12) \
