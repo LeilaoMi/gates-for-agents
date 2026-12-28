@@ -452,6 +452,7 @@ BRIEF_FIELDS = ["标签", "任务 ID", "分级", "路由卡-契约变化",
 
 def valid_brief():
     lines = ["%s：示例值" % f for f in BRIEF_FIELDS]
+    lines.append("额度快照：membera 可用，重置 未知，核查 2026-01-01 00:00，来源 示例")
     lines.append("结论贴回路径：自贴原话，先贴原话、调度者判断在后")
     lines += ["严重度定义：阻塞/重要/建议", "固定检查：逐项核对"]
     return "\n".join(lines)
