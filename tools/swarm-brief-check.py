@@ -88,14 +88,92 @@ def _quota_problems(quota):
     return problems
 
 
+
+PLACEHOLDER_VALUES = {"待填", "TBD", "未知", "-", "无", "待定", "待补充",
+                      "暂无", "待确认", "未定", "TODO", "N/A", "—"}
+STRICT_FIELDS = [f for f in REQUIRED if f not in ("额度快照", "结论贴回路径")]
+
+
+def _norm_placeholder(value):
+    import html as _html
+    import unicodedata
+    import urllib.parse as _up
+    for _ in range(len(value) + 1):
+        decoded = _up.unquote(_html.unescape(value))
+        if decoded == value:
+            break
+        value = decoded
+    value = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", value)
+    value = value.replace("待補", "待补").replace("暫", "暂")
+    v = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", value))
+    v = "".join(c for c in v
+                if unicodedata.category(c) not in
+                ("Cf", "Mn", "Me", "Cc", "Cn", "Co")
+                and c not in "\u3164\u2800\ufffd\u00a0\u3000\u2028\u2029").strip()
+    v = v.translate(str.maketrans("ТВНАКМРОСХЕтвΤΒ", "TBHAKM POCXETBTB".replace(" ", "")))
+    v = v.translate(str.maketrans("＜＞ＴＢＤＯＡ／Ｎ（）–", "<>TBDOA/N()\u2013"))
+    return v.strip("。．.，,；;：:、 ")
+
+
+def _placeholder_problems(text):
+    problems = []
+    for field in STRICT_FIELDS:
+        value = _field_value(text, field)
+        if not value:
+            continue
+        first = _norm_placeholder(value.splitlines()[0])
+        first = re.sub(r"^[-*]\s*" + re.escape(field) + r"[:：]\s*", "", first)
+        head_word = re.split(r"[（(\s]", first)[0]
+        lines = [_norm_placeholder(x) for x in value.splitlines()]
+        bare = first.strip("()[]【】{}<>《》「」『』\"\'“”‘’ ")
+        if not bare:
+            bare = first
+        segments = re.split(r"[^0-9A-Za-z\u4e00-\u9fff]+", bare)
+        joined = "".join(segments)
+        if first.upper() in PLACEHOLDER_VALUES or first.upper() in ("NA", "\u2013") \
+                or re.match(r"^(待填|待补|占位|TBD|TODO)", bare, re.I) \
+                or any(re.match(r"^(待填|待补|占位|未知|待定|待核实|未填|待完善|稍后|延后|之后|见附件|详见|群聊|见上|见下|同上|暂缺|留白)", seg, re.I)
+                       for seg in segments if seg) \
+                or re.match(r"^(待填|待补|TBD|TODO|TBC|pending)$", joined, re.I) \
+                or any(seg.upper() in ("TBD", "TBC") for seg in segments) \
+                or any(any(w in seg for w in ("之后", "延后", "稍后")) for seg in segments) \
+                or "${" in first or "{{" in first \
+                or bare.upper() in PLACEHOLDER_VALUES or bare in ("---", "--", "……", "。。。") \
+                or any(re.match(r"^(待填|待补|待定|延后|稍后|之后|见上|见下|TBD|TODO|NA|N/A|未知|无|-|—)",
+                                x.strip("()[]【】{}<>《》「」 \"'"), re.I)
+                       for x in lines[1:] if x) \
+                or (value.strip() and not first) \
+                or (head_word.upper() in PLACEHOLDER_VALUES and len(first) <= 12) \
+                or re.fullmatch(r"<[^>]+>", first) \
+                or re.search(r"<[^>]{0,40}(填|成员名|YYYY|SHA|日期|结果)[^>]{0,40}>", first):
+            problems.append(f"{field} 是占位值 {first!r}，须填实值")
+    head = _field_value(text, "基线 head")
+    sha = re.search(r"\b[0-9a-f]{7,40}\b", head or "")
+    if head and (not sha or sha.group(0).isdigit()
+                 or sha.group(0) in ("deadbeef", "0000000", "facefeed", "cafebabe")
+                 or "待填" in head or "待补" in head or "TODO" in head.upper() or "TBD" in head.upper()) \
+            and "非代码" not in head and "无基线" not in head:
+        problems.append("基线 head 须含 7-40 位 SHA 或明写非代码/无基线")
+    return problems
+
 def check(text: str) -> list[str]:
-    missing = []
+    missing = _placeholder_problems(text)
     for field in REQUIRED:
         if not _field_value(text, field):
             missing.append(field)
     for heading in HEADINGS:
         if heading not in text:
             missing.append(heading)
+    for line in text.splitlines():
+        if re.search(r"(之后|以后|此后|其后|往后|然后|随后|下一步|接下来)[，。；;、]?", line) and not re.match(r"\s*S\d", line) and "范围" not in line and "判断" not in line and "原话" not in line:
+            if re.search(r"(迁移|部署|删除|更新|生产)", line):
+                missing.append("续行藏任务：" + line.strip()[:40])
+    in_scope = False
+    for line in text.splitlines():
+        if "范围与不做" in line: in_scope = True; continue
+        if in_scope and line.startswith("## "): in_scope = False
+        if in_scope and line.strip() and not re.match(r"\s*S\d", line) and re.search(r"(迁移|部署|删除|更新|生产|数据库)", line):
+            missing.append("裸续行藏任务：" + line.strip()[:40])
     quota = _field_value(text, "额度快照")
     if quota:
         missing.extend(_quota_problems(quota))

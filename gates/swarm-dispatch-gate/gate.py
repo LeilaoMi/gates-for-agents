@@ -11,6 +11,10 @@ registry_file。缺配置/检查器/注册表 fail-closed 报错（退出 2）�
 成员 name 须非空字符串、self_post 须为布尔（"false" 字符串不算），
 同名重复登记报错。简报/注册表为 FIFO/目录/非 UTF-8 退出 2 不挂死。
 空名单（--members "" 或 ",,,") 是参数错误退出 2，不静默放行。
+成员状态校验：members 每条须带 status，只认 formal/bench/observation，
+backup_compute 只认 backup；缺失/非法/大小写变形一律退出 2，不默认
+formal。bench（备胎不排班）与 observation（观察位不计正式）进
+--members 默认拦（退出 1），调度者明示派才加 --allow-nonformal。
 血统校验：--author 给出作者时，作者与审查者已知同
 provider/model/quota_pool 任一即拦（同源不计独立）；血统 unknown
 明示未证多样，不冒充异血统，也不误判同源；--require-diverse 时
@@ -130,11 +134,16 @@ def route_affirms(route, term):
         start = idx + len(term)
 
 
+_MEMBER_STATUSES = ("formal", "bench", "observation")
+
+
 def _registry_capability(reg):
-    """注册表结构严格校验，返回 {name: self_post}；不合规 raise ValueError。"""
+    """注册表结构严格校验，返回 ({name: self_post}, {name: status})；
+    不合规 raise ValueError。status 缺失/非法不默认 formal，fail-closed。"""
     if not isinstance(reg, dict):
         raise ValueError(f"注册表须为 JSON 对象，实得 {type(reg).__name__}")
     capability = {}
+    statuses = {}
     for key in ("members", "backup_compute"):
         entries = reg.get(key, [])
         if not isinstance(entries, list):
@@ -148,7 +157,13 @@ def _registry_capability(reg):
                                  f"实得 {name!r}")
             if name in capability:
                 raise ValueError(f"注册表成员 {name} 重复登记，能力口径冲突")
+            status = entry.get("status")
             if key == "members":
+                if status not in _MEMBER_STATUSES:
+                    raise ValueError(
+                        f"注册表成员 {name} status 须为 "
+                        f"{'/'.join(_MEMBER_STATUSES)}，实得 {status!r}，"
+                        f"缺失/非法不默认 formal")
                 self_post = entry.get("self_post")
                 if not isinstance(self_post, bool):
                     raise ValueError(
@@ -156,8 +171,13 @@ def _registry_capability(reg):
                         f"实得 {self_post!r}，字符串/数字不按真值判断")
                 capability[name] = self_post
             else:
+                if status != "backup":
+                    raise ValueError(
+                        f"注册表备用算力 {name} status 须为 backup，"
+                        f"实得 {status!r}")
                 capability[name] = False
-    return capability
+            statuses[name] = status
+    return capability, statuses
 
 
 _LINEAGE_FIELDS = ("provider", "model", "quota_pool")
@@ -236,6 +256,9 @@ def _registry_lineage(reg):
                 or not isinstance(disp.get("name"), str) \
                 or not disp["name"].strip():
             raise ValueError(f"注册表 dispatcher 须为带 name 的对象，实得 {disp!r}")
+        if "status" in disp and disp["status"] != "dispatcher":
+            raise ValueError(
+                f"注册表 dispatcher status 须为 dispatcher 或不写，实得 {disp['status']!r}")
         if disp["name"] in lineage:
             raise ValueError(f"注册表 dispatcher {disp['name']} 与成员重名")
         lineage[disp["name"]] = _entry_lineage(disp, "dispatcher")
@@ -263,6 +286,8 @@ def main(argv=None):
     ap.add_argument("--author", help="作者登记名，给出则查审查者血统多样性")
     ap.add_argument("--require-diverse", action="store_true",
                     help="须至少一名已知异血统审查者（须配合 --author）")
+    ap.add_argument("--allow-nonformal", action="store_true",
+                    help="明示放行 bench/observation 进名单（点名派才用）")
     args = ap.parse_args(argv)
     if args.require_diverse and not args.author:
         print("swarm-dispatch-gate: --require-diverse 须配合 --author",
@@ -304,7 +329,7 @@ def main(argv=None):
     try:
         with open(registry, encoding="utf-8") as f:
             reg = json.load(f)  # preflight-ok: PF06 类型由 _registry_capability/_registry_lineage 严格校验，畸形 exit 2
-        capability = _registry_capability(reg)
+        capability, statuses = _registry_capability(reg)
         lineage = _registry_lineage(reg)
     except (OSError, ValueError) as e:
         print(f"swarm-dispatch-gate 拦截：注册表读不了或结构不合规 "
@@ -314,6 +339,12 @@ def main(argv=None):
     for name in members:
         if name not in capability:
             problems.append(f"{name} 不在注册表，先登记自贴能力再派活")
+        elif statuses[name] in ("bench", "observation") \
+                and not args.allow_nonformal:
+            problems.append(
+                f"{name} 状态为 {statuses[name]}"
+                f"（{'备胎不排班' if statuses[name] == 'bench' else '观察位不计正式'}），"
+                f"默认不派；明示派才加 --allow-nonformal")
         elif capability[name] and not route_affirms(route, "自贴原话"):
             problems.append(f"{name} 能自贴，简报须肯定写明自贴原话（不许图方便走代贴/直回，否定句不算）")
         elif not capability[name] and not route_affirms(route, "代贴原话"):
@@ -360,7 +391,11 @@ def main(argv=None):
         if warnings:
             print("血统提示：" + "；".join(warnings))
         return 1
-    print(f"派活门 PASS：简报合规，名单 {args.members} 原话路径与注册表一致")
+    released = [n for n in members
+                if statuses.get(n) in ("bench", "observation")] \
+        if args.allow_nonformal else []
+    print(f"派活门 PASS：简报合规，名单 {args.members} 原话路径与注册表一致"
+          + (f"；--allow-nonformal 放行非正式 {released}（留痕）" if released else ""))
     if warnings:
         print("血统提示：" + "；".join(warnings) + "，不冒充异血统")
     return 0

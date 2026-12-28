@@ -27,10 +27,16 @@ SWARM_BRIEF_CHECK=tools/swarm-brief-check.py GATES_REGISTRY=registry.json \
 
 ## 配置键
 
-`SWARM_BRIEF_CHECK`（简报检查器路径，缺省用配置 `brief_check_file`，建议指向本仓 `tools/swarm-brief-check.py`）；`GATES_REGISTRY`（注册表路径，缺省用配置 `registry_file`，读 `members[].name/self_post` 与 `backup_compute[].name`，备用算力默认不能自贴）。
+`SWARM_BRIEF_CHECK`（简报检查器路径，缺省用配置 `brief_check_file`，建议指向本仓 `tools/swarm-brief-check.py`）；`GATES_REGISTRY`（注册表路径，缺省用配置 `registry_file`，读 `members[].name/self_post/status` 与 `backup_compute[].name/status`，备用算力默认不能自贴）。
 
 ## 血统多样性与额度快照（2026-12-28）
 
 - 注册表每条 lineage 五字段必填：provider/model/quota_pool/evidence/checked；unknown 明写，unknown 同义词一律按 unknown。
 - `--author` 给出时查审查者血统：已知同 provider/model/quota_pool 任一不计独立；unknown 明示未证多样；`--require-diverse` 须至少一名已知异血统。
 - 简报必填额度快照（逐名状态/重置/核查时刻/来源），耗尽或不可用拦派；快照只代表派活时点，跨日重核。
+
+## 成员状态（status）
+
+- `members[].status` 必填，只认 `formal`/`bench`/`observation`；`backup_compute[].status` 只认 `backup`。缺失、非法、大小写或空格变形一律退出 2，不默认 formal。
+- `bench`（备胎不排班）与 `observation`（观察位不计正式）进 `--members` 默认拦截退出 1；调度者明示派才加 `--allow-nonformal`。
+- 计数口径：正式成员数只数 `formal`，bench/observation 单列，不混进正式分母。

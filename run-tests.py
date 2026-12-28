@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""跑全部门的对抗测试：各门 test_gate.py + 支持 --self-test 的门的自测。
+"""跑全部门的对抗测试：各门 test_gate.py + tools/test_*.py +
+README 门数对账（tools/check-readme-counts.py）+ 支持 --self-test 的门的自测。
 
 锚定 __file__ 找仓库根，仓外（如 cd /tmp）跑也能找到测试。
 未设 GATES_CONFIG 时自动指向仓根 config.example.json（合成示例值，
@@ -40,7 +41,8 @@ def main():
     if not env.get("GATES_CONFIG"):
         env["GATES_CONFIG"] = str(ROOT / "config.example.json")
 
-    test_files = sorted(ROOT.glob("gates/*/test_gate.py"))
+    test_files = sorted(ROOT.glob("gates/*/test_gate.py")) \
+        + sorted(ROOT.glob("tools/test_*.py"))
     gate_files = sorted(ROOT.glob("gates/*/gate.py"))
 
     fails = []
@@ -61,6 +63,15 @@ def main():
             if code != 0:
                 fails.append(str(rel))
                 print(out[-2000:])
+
+        # README 门数对账：手写计数漂移在 CI 直接红，不靠人肉同步
+        checker = ROOT / "tools" / "check-readme-counts.py"
+        code, out = run_one([sys.executable, str(checker), str(ROOT)], env)
+        print("tools/check-readme-counts.py", "OK" if code == 0 else "FAIL")
+        self_test_total += 1
+        if code != 0:
+            fails.append("tools/check-readme-counts.py")
+            print(out[-2000:])
 
         for g in gate_files:
             rel = g.relative_to(ROOT)

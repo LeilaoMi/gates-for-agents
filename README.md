@@ -1,6 +1,6 @@
 # gates-for-agents
 
-> English summary: gates-for-agents is a set of 20 mechanical guard gates for AI coding agents. Each gate blocks one class of real, previously-observed mistake (unsupported completion claims, leaked secrets in briefs, merges without independent review, silent fetch failures reported as "all quiet", and so on). Gates are fail-closed: missing evidence blocks instead of passing. Bypasses require a written reason and are audit-logged; what cannot be blocked at write time (e.g. chat assertions) is counted afterwards as escapes. Reference implementations are dependency-free Python 3 (standard library only), each with adversarial tests. Gates split into a general core usable by a single agent, and a multi-agent collaboration layer (dispatch briefs, roster reconciliation, wait-for-all review). See `adopt/` for Claude Code, Cursor, Codex/CLI, and hosted-assistant integration, and `GLOSSARY.md` for terms.
+> English summary: gates-for-agents is a set of 21 mechanical guard gates for AI coding agents. Each gate blocks one class of real, previously-observed mistake (unsupported completion claims, leaked secrets in briefs, merges without independent review, silent fetch failures reported as "all quiet", and so on). Gates are fail-closed: missing evidence blocks instead of passing. Bypasses require a written reason and are audit-logged; what cannot be blocked at write time (e.g. chat assertions) is counted afterwards as escapes. Reference implementations are dependency-free Python 3 (standard library only), each with adversarial tests. Gates split into a general core usable by a single agent, and a multi-agent collaboration layer (dispatch briefs, roster reconciliation, wait-for-all review). See `adopt/` for Claude Code, Cursor, Codex/CLI, and hosted-assistant integration, and `GLOSSARY.md` for terms.
 
 文档管不住 agent 犯错，必须加门禁。写进文件的规矩不算数，能机械拦截、对账、到期询问的才算数。
 
@@ -47,6 +47,7 @@ exit=1
 - `tools/gh-wrapper.example.py` — `GH_WRAPPER` 只读包装器示例（`GET <path>` 输出 JSON，凭据通道自备、不含凭据）
 - `tools/brief-template.md` — 与检查器字段对齐的简报模板
 - `tools/registry.example.json` — 成员/项目注册表示例（占位值）
+- `tools/check-readme-counts.py` — README 门数对账：手写计数与 `gates/` 目录实物机械核对，漂移 exit 1（CI 经 run-tests.py 覆盖）
 - `config.example.json` — 复制为 `config.json` 填自己的值
 - `adopt/` — 各 agent 的接入方法：Claude Code / Cursor / Codex 与通用 CLI / 无 hook 的托管助理
 - `reviews/` — 独立审查记录存放处，见 `reviews/README.md`
@@ -102,7 +103,7 @@ exit=1
 | [stale-memory-gate](gates/stale-memory-gate/SPEC.md) | 已关闭事项不许在记忆文件里继续写成待定。 |
 | [time-gate](gates/time-gate/SPEC.md) | 扫代码里写死的过期截止日期，防时间炸弹。 |
 
-### 多 agent 协作（4 道）
+### 多 agent 协作（5 道）
 
 | 门 | 防什么（一句话） |
 |---|---|
