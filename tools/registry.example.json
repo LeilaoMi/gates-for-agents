@@ -67,20 +67,61 @@
       "name": "agent-c",
       "self_post": false,
       "status": "formal"
+    },
+    {
+      "name": "agent-d",
+      "circle": "bench",
+      "self_post": true,
+      "status": "bench",
+      "lineage": {
+        "checked": "2026-01-01",
+        "evidence": "未核实",
+        "model": "unknown",
+        "provider": "unknown",
+        "quota_pool": "unknown"
+      }
+    },
+    {
+      "name": "agent-e",
+      "circle": "observation",
+      "self_post": true,
+      "status": "observation",
+      "lineage": {
+        "checked": "2026-01-01",
+        "evidence": "未核实",
+        "model": "unknown",
+        "provider": "unknown",
+        "quota_pool": "unknown"
+      }
     }
   ],
   "projects": [
     {
       "repo": "example/prod-service",
-      "tier": "T1"
+      "tier": "T1",
+      "watching": true
     },
     {
       "repo": "example/helper-tool",
-      "tier": "T2"
+      "tier": "T2",
+      "watching": true
     },
     {
       "repo": "example/archived-fork",
-      "tier": "T3"
+      "tier": "T3",
+      "watching": true
     }
-  ]
+  ],
+  "counts": {
+    "projects": 3,
+    "T1": 1,
+    "T2": 1,
+    "T3": 1,
+    "members": 3,
+    "bench": 1,
+    "observation": 1,
+    "backup_compute": 1,
+    "self_post": 2,
+    "watching": 3
+  }
 }
