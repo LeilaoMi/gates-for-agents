@@ -98,7 +98,7 @@ def _norm_placeholder(value):
     import html as _html
     import unicodedata
     import urllib.parse as _up
-    for _ in range(50):
+    for _ in range(len(value) + 1):
         decoded = _up.unquote(_html.unescape(value))
         if decoded == value:
             break
