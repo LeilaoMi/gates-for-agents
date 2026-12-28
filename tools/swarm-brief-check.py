@@ -98,8 +98,8 @@ def _norm_placeholder(value):
     import html as _html
     import unicodedata
     import urllib.parse as _up
-    value = _html.unescape(_html.unescape(value))
-    value = _up.unquote(value)
+    for _ in range(3):
+        value = _up.unquote(_html.unescape(value))
     value = value.replace("待補", "待补").replace("暫", "暂")
     v = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", value))
     v = "".join(c for c in v
@@ -128,13 +128,13 @@ def _placeholder_problems(text):
         joined = "".join(segments)
         if first.upper() in PLACEHOLDER_VALUES or first.upper() in ("NA", "\u2013") \
                 or re.match(r"^(待填|待补|占位|TBD|TODO)", bare, re.I) \
-                or any(re.match(r"^(待填|待补|占位|未知|待定|待核实|未填|待完善|稍后|见附件|同上|暂缺|留白)", seg, re.I)
+                or any(re.match(r"^(待填|待补|占位|未知|待定|待核实|未填|待完善|稍后|延后|见附件|见上文|见下文|同上|暂缺|留白)", seg, re.I)
                        for seg in segments if seg) \
                 or re.match(r"^(待填|待补|TBD|TODO|TBC|pending)$", joined, re.I) \
                 or any(seg.upper() in ("TBD", "TBC") for seg in segments) \
                 or "${" in first or "{{" in first \
                 or bare.upper() in PLACEHOLDER_VALUES or bare in ("---", "--", "……", "。。。") \
-                or any(re.match(r"^(待填|待补|TBD|TODO|NA|N/A|未知|无|-)",
+                or any(re.match(r"^(待填|待补|待定|TBD|TODO|NA|N/A|未知|无|-|—)",
                                 x.strip("()[]【】{}<>《》「」 \"'"), re.I)
                        for x in lines[1:] if x) \
                 or (value.strip() and not first) \
@@ -146,7 +146,7 @@ def _placeholder_problems(text):
     sha = re.search(r"\b[0-9a-f]{7,40}\b", head or "")
     if head and (not sha or sha.group(0).isdigit()
                  or sha.group(0) in ("deadbeef", "0000000")
-                 or "待填" in head or "待补" in head) \
+                 or "待填" in head or "待补" in head or "TODO" in head.upper() or "TBD" in head.upper()) \
             and "非代码" not in head and "无基线" not in head:
         problems.append("基线 head 须含 7-40 位 SHA 或明写非代码/无基线")
     return problems
