@@ -382,5 +382,17 @@ class TMemberStatus(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stdout)
 
 
+    def test_placeholder_corpus(self):
+        variants = ["待填", "待填写", "（待填）", "[待填]", "【待填】", '"待填"',
+                    "「待填」", "TBD", "ｔｂｄ", "T\u2060BD", "T\ufe0fBD",
+                    "未知/待补", "NA", "–", "（TBD）", "待填：说明"]
+        with tempfile.TemporaryDirectory() as d:
+            t = T()
+            for v in variants:
+                bad = brief("自贴原话").replace("- 目标：示例值", f"- 目标：{v}")
+                r = t.run_gate(d, bad, "agent-a", registry_obj=self.reg())
+                self.assertEqual(r.returncode, 1, (v, r.stdout))
+
+
 if __name__ == "__main__":
     unittest.main()
