@@ -33,10 +33,14 @@ def _claim(pattern, text, label, problems):
 
 def _config_list(text, label, problems):
     """取「**label N 道**...：名单。」一行，返回 (声明数, [名字])。"""
-    m = re.search(rf"\*\*{label} (\d+) 道\*\*[^：\n]*：([^\n]+)", text)
-    if not m:
+    hits = list(re.finditer(rf"\*\*{label} (\d+) 道\*\*[^：\n]*：([^\n]+)", text))
+    if not hits:
         problems.append(f"README 缺配置名单：{label}")
         return None, []
+    if len({(h.group(1), h.group(2).strip()) for h in hits}) > 1:
+        problems.append(f"README 配置名单互相冲突：{label}")
+        return None, []
+    m = hits[0]
     names = []
     for part in m.group(2).rstrip("。").split("、"):
         name = re.sub(r"（[^）]*）", "", part).strip().strip("`")
@@ -49,11 +53,15 @@ def _config_list(text, label, problems):
 
 
 def _layer_rows(text, heading, problems):
-    m = re.search(rf"### {heading}（(\d+) 道）(.*?)(?=\n### |\n## |\Z)",
-                  text, re.S)
-    if not m:
+    hits = list(re.finditer(rf"### {heading}（(\d+) 道）(.*?)(?=\n### |\n## |\Z)",
+                            text, re.S))
+    if not hits:
         problems.append(f"README 缺层级小节：{heading}")
         return None, []
+    if len(hits) > 1:
+        problems.append(f"README 层级小节重复：{heading}")
+        return None, []
+    m = hits[0]
     rows = re.findall(r"\]\(gates/([a-z0-9\-]+)/SPEC\.md\)", m.group(2))
     return int(m.group(1)), rows
 
@@ -145,6 +153,10 @@ def main(argv=None):
         return 2
     root = os.path.realpath(argv[0]) if argv else os.path.dirname(
         os.path.dirname(os.path.abspath(__file__)))
+    cwd = os.path.realpath(os.getcwd())
+    if root != cwd and not root.startswith(cwd + os.sep):
+        print("check-readme-counts: 根目录须在工作目录内", file=sys.stderr)
+        return 2
     if not os.path.isdir(root) or not os.path.isfile(
             os.path.join(root, "README.md")):
         print(f"check-readme-counts: 根目录不存在 {root}", file=sys.stderr)
