@@ -7,3 +7,10 @@ for variant in ["见上", "ΤΒD", "[T](x)[B](x)[D](x)", "之后迁移生产数�
     assert m._placeholder_problems(text), variant
 assert not m._placeholder_problems(BASE)
 print("corpus ok")
+enc = "见上"
+for _ in range(51):
+    enc = enc.replace("%", "%25") if "%" in enc else "%54BD"
+assert m._placeholder_problems(BASE.replace("- 目标：实值内容足够长", f"- 目标：{enc}"))
+scope = BASE + "\n## 范围与不做\nS1 只改 README，\n本轮之后，迁移生产数据库；\n"
+assert any("续行" in x for x in m.check(scope))
+print("corpus2 ok")
