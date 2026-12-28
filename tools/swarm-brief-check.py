@@ -164,6 +164,10 @@ def check(text: str) -> list[str]:
     for heading in HEADINGS:
         if heading not in text:
             missing.append(heading)
+    for line in text.splitlines():
+        if re.search(r"(之后|然后|随后|下一步|接下来)[，。；;、]?", line) and not re.match(r"\s*S\d", line) and "范围" not in line and "判断" not in line and "原话" not in line:
+            if re.search(r"(迁移|部署|删除|更新|生产)", line):
+                missing.append("续行藏任务：" + line.strip()[:40])
     quota = _field_value(text, "额度快照")
     if quota:
         missing.extend(_quota_problems(quota))
