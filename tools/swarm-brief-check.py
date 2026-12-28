@@ -113,25 +113,27 @@ def _placeholder_problems(text):
         first = re.sub(r"^[-*]\s*" + re.escape(field) + r"[:：]\s*", "", first)
         head_word = re.split(r"[（(\s]", first)[0]
         lines = [_norm_placeholder(x) for x in value.splitlines()]
-        bare = re.sub(r"^[^0-9A-Za-z\u4e00-\u9fff]+|[^0-9A-Za-z\u4e00-\u9fff]+$",
-                      "", first)
+        bare = first.strip("()[]【】{}<>《》「」『』\"\'“”‘’ ")
+        if not bare:
+            bare = first
         segments = re.split(r"[/、\s]+", bare)
         if first.upper() in PLACEHOLDER_VALUES or first.upper() in ("NA", "\u2013") \
                 or re.match(r"^(待填|待补|占位|TBD|TODO)", bare, re.I) \
                 or any(re.match(r"^(待填|待补|占位|TBD|TODO|未知|待定|待核实|未填|待完善)", seg)
                        for seg in segments) \
                 or bare.upper() in PLACEHOLDER_VALUES or bare in ("---", "--", "……", "。。。") \
-                or any(re.fullmatch(r"(待填|待补|TBD|TODO|未知|无|-)", x, re.I)
-                       for x in lines[1:]) \
+                or any(re.match(r"^(待填|待补|TBD|TODO|未知|无|-)", x, re.I)
+                       for x in lines[1:] if x) \
+                or (value.strip() and not first) \
                 or (head_word.upper() in PLACEHOLDER_VALUES and len(first) <= 12) \
                 or re.fullmatch(r"<[^>]+>", first) \
-                or re.search(r"<[^>]*(填|成员名|YYYY|SHA|日期|结果)[^>]*>", first):
+                or re.search(r"<[^>]{0,40}(填|成员名|YYYY|SHA|日期|结果)[^>]{0,40}>", first):
             problems.append(f"{field} 是占位值 {first!r}，须填实值")
     head = _field_value(text, "基线 head")
     sha = re.search(r"\b[0-9a-f]{7,40}\b", head or "")
     if head and (not sha or sha.group(0).isdigit()
                  or sha.group(0) in ("deadbeef", "0000000")
-                 or "待填" in head) \
+                 or "待填" in head or "待补" in head) \
             and "非代码" not in head and "无基线" not in head:
         problems.append("基线 head 须含 7-40 位 SHA 或明写非代码/无基线")
     return problems
