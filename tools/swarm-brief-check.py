@@ -111,7 +111,8 @@ def _placeholder_problems(text):
         first = re.sub(r"^[-*]\s*" + re.escape(field) + r"[:：]\s*", "", first)
         head_word = re.split(r"[（(\s]", first)[0]
         lines = [_norm_placeholder(x) for x in value.splitlines()]
-        bare = first.strip("()[]【】{}<>《》")
+        bare = re.sub(r"^[^0-9A-Za-z\u4e00-\u9fff]+|[^0-9A-Za-z\u4e00-\u9fff]+$",
+                      "", first)
         segments = re.split(r"[/、\s]+", bare)
         if first.upper() in PLACEHOLDER_VALUES or first.upper() in ("NA", "\u2013") \
                 or re.match(r"^(待填|待补|占位|TBD|TODO)", bare, re.I) \
