@@ -20,11 +20,15 @@ import sys
 
 
 def _claim(pattern, text, label, problems):
-    m = re.search(pattern, text)
-    if not m:
+    hits = [tuple(int(g) for g in m.groups())
+            for m in re.finditer(pattern, text)]
+    if not hits:
         problems.append(f"README 缺计数声明：{label}")
         return None
-    return tuple(int(g) for g in m.groups())
+    if len(set(hits)) > 1:
+        problems.append(f"README 计数声明互相冲突：{label} {sorted(set(hits))}")
+        return None
+    return hits[0]
 
 
 def _config_list(text, label, problems):
@@ -61,12 +65,18 @@ def check(root):
     if not os.path.isdir(gates_dir):
         return [f"gates 目录不存在：{gates_dir}"]
     dirs = sorted(d for d in os.listdir(gates_dir)
-                  if os.path.isdir(os.path.join(gates_dir, d)))
+                  if not d.startswith(".")
+                  and os.path.isdir(os.path.join(gates_dir, d)))
+    for d in dirs:
+        for need in ("SPEC.md", "gate.py", "test_gate.py"):
+            if not os.path.isfile(os.path.join(gates_dir, d, need)):
+                problems.append(f"gates/{d} 缺 {need}，空目录不算门")
     if not dirs:
         return ["gates 目录为空，没有门可数"]
     try:
         with open(readme_path, encoding="utf-8") as f:
             text = f.read()
+        text = re.sub(r"```.*?```", "", text, flags=re.S)
     except OSError as e:
         return [f"README 读不了：{e}"]
 
@@ -133,9 +143,10 @@ def main(argv=None):
     if len(argv) > 1:
         print("用法: check-readme-counts.py [仓库根目录]", file=sys.stderr)
         return 2
-    root = argv[0] if argv else os.path.dirname(
+    root = os.path.realpath(argv[0]) if argv else os.path.dirname(
         os.path.dirname(os.path.abspath(__file__)))
-    if not os.path.isdir(root):
+    if not os.path.isdir(root) or not os.path.isfile(
+            os.path.join(root, "README.md")):
         print(f"check-readme-counts: 根目录不存在 {root}", file=sys.stderr)
         return 2
     problems = check(root)
@@ -145,7 +156,8 @@ def main(argv=None):
             print(f"- {p}")
         return 1
     total = len([d for d in os.listdir(os.path.join(root, "gates"))
-                 if os.path.isdir(os.path.join(root, "gates", d))])
+                 if not d.startswith(".")
+                 and os.path.isdir(os.path.join(root, "gates", d))])
     print(f"README 门数对账 PASS：{total} 道门，英文摘要/配置分类/层级表三处分解全对平")
     return 0
 
