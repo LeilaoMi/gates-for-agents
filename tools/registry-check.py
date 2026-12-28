@@ -209,7 +209,7 @@ def main():
             print(f"注册表检查 FAIL：生成物写入失败 {e}")
             return 1
         print("GENERATED.md 已重新生成")
-    elif reg_path != REG:
+    elif reg_path != os.path.realpath(REG):
         pass
     else:
         try:
